@@ -46,6 +46,7 @@ interface OverviewPageProps {
   refreshKey: number;
   onJumpToTransactions: (filter: Partial<TransactionQuery>) => void;
   onNavigateAccounts: () => void;
+  onNavigateInvestments: () => void;
 }
 
 function monthRange(ym: string): { startDate: string; endDate: string } {
@@ -93,6 +94,7 @@ export function OverviewPage({
   refreshKey,
   onJumpToTransactions,
   onNavigateAccounts,
+  onNavigateInvestments,
 }: OverviewPageProps) {
   const initial = parseOverviewSearch(search);
   const [preset, setPresetState] = useState<PeriodPreset>(initial.preset);
@@ -212,8 +214,18 @@ export function OverviewPage({
 
   if (!data) return null;
 
-  const { totals, cashFlow, spendingByCategory, accounts, period } = data;
+  const { netWorth, totals, cashFlow, spendingByCategory, accounts, period } = data;
   const totalCategorySpend = spendingByCategory.reduce((acc, item) => acc + item.amountCents, 0);
+  const grossScale = Math.max(
+    1,
+    Math.max(0, netWorth.cashCents) +
+      Math.max(0, netWorth.investmentsCents) +
+      Math.max(0, netWorth.otherAssetsCents) +
+      Math.abs(Math.min(0, netWorth.liabilitiesCents)),
+  );
+  const cashBarPct = (Math.max(0, netWorth.cashCents) / grossScale) * 100;
+  const invBarPct = (Math.max(0, netWorth.investmentsCents) / grossScale) * 100;
+  const debtBarPct = (Math.abs(Math.min(0, netWorth.liabilitiesCents)) / grossScale) * 100;
 
   const chartData = cashFlow.map((pt) => ({
     month: formatMonthLabel(pt.month),
@@ -230,7 +242,7 @@ export function OverviewPage({
       {/* Period Controls */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Banking Overview</h1>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Overview</h1>
           <p className="text-sm text-slate-500">
             {preset === 'month'
               ? formatMonthLong(currentMonth)
@@ -292,6 +304,106 @@ export function OverviewPage({
           </div>
         </div>
       </div>
+
+      {/* Net Worth Summary Card */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Net Worth
+              </span>
+              <button
+                type="button"
+                onClick={onNavigateAccounts}
+                className="text-xs font-medium text-blue-600 hover:text-blue-700"
+              >
+                Calibrate balances
+              </button>
+            </div>
+            <p
+              className={`tabular-nums mt-1.5 text-3xl font-bold tracking-tight sm:text-4xl ${
+                netWorth.netWorthCents >= 0 ? 'text-slate-950' : 'text-rose-600'
+              }`}
+            >
+              {formatCents(netWorth.netWorthCents)}
+            </p>
+            <p className="tabular-nums mt-1 text-xs text-slate-500">
+              Assets {formatCents(netWorth.totalAssetsCents)} · Liabilities{' '}
+              {formatCents(netWorth.liabilitiesCents)}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 lg:min-w-[460px]">
+            <button
+              type="button"
+              onClick={onNavigateAccounts}
+              className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-left transition hover:border-emerald-300 hover:bg-white"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                Cash &amp; Bank
+              </div>
+              <p className="tabular-nums mt-1.5 text-base font-bold text-slate-900 sm:text-lg">
+                {formatCents(netWorth.cashCents)}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNavigateInvestments}
+              className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-left transition hover:border-blue-300 hover:bg-white"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                <span className="h-2 w-2 rounded-full bg-blue-600" />
+                Investments
+              </div>
+              <p className="tabular-nums mt-1.5 text-base font-bold text-slate-900 sm:text-lg">
+                {formatCents(netWorth.investmentsCents)}
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={onNavigateAccounts}
+              className="rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-left transition hover:border-rose-300 hover:bg-white"
+            >
+              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                <span className="h-2 w-2 rounded-full bg-rose-500" />
+                Credit &amp; Debt
+              </div>
+              <p className="tabular-nums mt-1.5 text-base font-bold text-slate-900 sm:text-lg">
+                {formatCents(netWorth.liabilitiesCents)}
+              </p>
+            </button>
+          </div>
+        </div>
+
+        {/* Composition Bar */}
+        <div className="mt-4 flex h-2 w-full overflow-hidden rounded-full bg-slate-100">
+          {cashBarPct > 0 && (
+            <div
+              className="h-full bg-emerald-500"
+              style={{ width: `${cashBarPct}%` }}
+              title={`Cash & Bank: ${formatCents(netWorth.cashCents)}`}
+            />
+          )}
+          {invBarPct > 0 && (
+            <div
+              className="h-full bg-blue-600"
+              style={{ width: `${invBarPct}%` }}
+              title={`Investments: ${formatCents(netWorth.investmentsCents)}`}
+            />
+          )}
+          {debtBarPct > 0 && (
+            <div
+              className="h-full bg-rose-500"
+              style={{ width: `${debtBarPct}%` }}
+              title={`Credit & Debt: ${formatCents(netWorth.liabilitiesCents)}`}
+            />
+          )}
+        </div>
+      </section>
 
       {/* Review / Uncategorized Action Banner */}
       {(totals.unreviewedCount > 0 || totals.uncategorizedCount > 0) && (
@@ -624,34 +736,42 @@ export function OverviewPage({
             <p className="py-10 text-center text-sm text-slate-400">No accounts yet.</p>
           ) : (
             <div className="space-y-2.5">
-              {accounts.map((acc) => (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => onJumpToTransactions({ accountId: acc.id, status: 'all' })}
-                  className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/50 p-3 text-left transition hover:border-slate-300 hover:bg-white"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white shadow-2xs ring-1 ring-slate-200/80">
-                      {accountIcon(acc.accountType)}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-semibold text-slate-900">{acc.name}</p>
-                      <p className="text-xs text-slate-500">
-                        {acc.transactionCount.toLocaleString()} txns
-                        {acc.lastTransactionDate ? ` · last ${acc.lastTransactionDate}` : ''}
-                      </p>
-                    </div>
-                  </div>
-                  <span
-                    className={`tabular-nums shrink-0 text-sm font-semibold ${
-                      acc.balanceCents < 0 ? 'text-slate-900' : 'text-emerald-700'
-                    }`}
+              {accounts.map((acc) => {
+                const isInvestment = acc.accountType === 'investment';
+                return (
+                  <button
+                    key={acc.id}
+                    type="button"
+                    onClick={() =>
+                      isInvestment
+                        ? onNavigateInvestments()
+                        : onJumpToTransactions({ accountId: acc.id, status: 'all' })
+                    }
+                    className="flex w-full items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/50 p-3 text-left transition hover:border-slate-300 hover:bg-white"
                   >
-                    {formatCents(acc.balanceCents)}
-                  </span>
-                </button>
-              ))}
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white shadow-2xs ring-1 ring-slate-200/80">
+                        {accountIcon(acc.accountType)}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-900">{acc.name}</p>
+                        <p className="text-xs text-slate-500">
+                          {isInvestment
+                            ? `Investment${acc.lastTransactionDate ? ` · as of ${acc.lastTransactionDate}` : ''}`
+                            : `${acc.transactionCount.toLocaleString()} txns${acc.lastTransactionDate ? ` · last ${acc.lastTransactionDate}` : ''}`}
+                        </p>
+                      </div>
+                    </div>
+                    <span
+                      className={`tabular-nums shrink-0 text-sm font-semibold ${
+                        acc.balanceCents < 0 ? 'text-slate-900' : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatCents(acc.balanceCents)}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           )}
         </section>

@@ -163,6 +163,7 @@ export function App() {
             refreshKey={refreshKey}
             onJumpToTransactions={navigateToTransactions}
             onNavigateAccounts={() => navigate(buildUrl('accounts'))}
+            onNavigateInvestments={() => navigate(buildUrl('investments'))}
           />
         )}
 

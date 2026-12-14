@@ -208,11 +208,21 @@ export interface CategorySpendingItem {
   }>;
 }
 
+export interface NetWorthSummary {
+  netWorthCents: number;
+  totalAssetsCents: number;
+  cashCents: number;
+  investmentsCents: number;
+  otherAssetsCents: number;
+  liabilitiesCents: number; // negative for debt/credit balances owed
+}
+
 export interface OverviewData {
   period: {
     startDate: string;
     endDate: string;
   };
+  netWorth: NetWorthSummary;
   totals: {
     incomeCents: number;
     expenseCents: number;

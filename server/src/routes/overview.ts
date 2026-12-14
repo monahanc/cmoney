@@ -175,8 +175,38 @@ overviewRouter.get('/', (c) => {
 
   const accounts = listAccountsWithBalances().filter((a) => !a.isHidden);
 
+  let cashCents = 0;
+  let investmentsCents = 0;
+  let otherAssetsCents = 0;
+  let liabilitiesCents = 0;
+
+  for (const acc of accounts) {
+    if (acc.accountType === 'checking' || acc.accountType === 'savings' || acc.accountType === 'cash') {
+      cashCents += acc.balanceCents;
+    } else if (acc.accountType === 'investment') {
+      investmentsCents += acc.balanceCents;
+    } else if (acc.accountType === 'credit_card' || acc.accountType === 'loan') {
+      liabilitiesCents += acc.balanceCents;
+    } else if (acc.balanceCents >= 0) {
+      otherAssetsCents += acc.balanceCents;
+    } else {
+      liabilitiesCents += acc.balanceCents;
+    }
+  }
+
+  const totalAssetsCents = cashCents + investmentsCents + otherAssetsCents;
+  const netWorthCents = totalAssetsCents + liabilitiesCents;
+
   const payload: OverviewData = {
     period: { startDate, endDate },
+    netWorth: {
+      netWorthCents,
+      totalAssetsCents,
+      cashCents,
+      investmentsCents,
+      otherAssetsCents,
+      liabilitiesCents,
+    },
     totals: {
       incomeCents: totalsRow.income_cents,
       expenseCents: totalsRow.expense_cents,
