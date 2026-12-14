@@ -34,20 +34,38 @@ export function listAccountsWithBalances(): AccountDto[] {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT
+      `WITH latest_inv AS (
+         SELECT s.account_id, s.total_value_cents, s.as_of_date
+         FROM investment_snapshots s
+         INNER JOIN (
+           SELECT account_id, MAX(as_of_date) AS max_date
+           FROM investment_snapshots
+           GROUP BY account_id
+         ) latest ON latest.account_id = s.account_id AND latest.max_date = s.as_of_date
+         WHERE s.id = (
+           SELECT MAX(s2.id)
+           FROM investment_snapshots s2
+           WHERE s2.account_id = s.account_id AND s2.as_of_date = s.as_of_date
+         )
+       )
+       SELECT
          a.id,
          a.name,
          a.institution,
          a.account_type,
          a.mask,
          a.opening_balance_cents,
-         a.opening_balance_cents + COALESCE(SUM(t.amount_cents), 0) AS balance_cents,
+         CASE
+           WHEN li.account_id IS NOT NULL THEN li.total_value_cents
+           ELSE a.opening_balance_cents + COALESCE(SUM(t.amount_cents), 0)
+         END AS balance_cents,
          COUNT(t.id) AS transaction_count,
-         MAX(t.date) AS last_transaction_date,
+         COALESCE(MAX(t.date), li.as_of_date) AS last_transaction_date,
          a.is_hidden,
          a.notes
        FROM accounts a
        LEFT JOIN transactions t ON t.account_id = a.id
+       LEFT JOIN latest_inv li ON li.account_id = a.id
        GROUP BY a.id
        ORDER BY a.is_hidden ASC, a.account_type ASC, a.name ASC`,
     )

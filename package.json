@@ -16,7 +16,8 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
-    "import:simplifi": "tsx server/src/cli/import-simplifi.ts"
+    "import:simplifi": "tsx server/src/cli/import-simplifi.ts",
+    "import:holdings": "tsx server/src/cli/import-holdings.ts"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.1",

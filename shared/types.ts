@@ -230,3 +230,171 @@ export interface OverviewData {
     maxDate: string | null;
   };
 }
+
+export type AssetClass =
+  | 'equity'
+  | 'etf'
+  | 'mutual_fund'
+  | 'cash'
+  | 'fixed_income'
+  | 'crypto'
+  | 'other';
+
+export type HoldingLotType = 'position' | 'espp' | 'rsu';
+
+export interface InvestmentHoldingDto {
+  id: number;
+  snapshotId: number;
+  accountId: number;
+  accountName: string;
+  institution: string | null;
+  asOfDate: string;
+  symbol: string;
+  description: string;
+  assetClass: AssetClass;
+  quantity: number;
+  unitPrice: number | null;
+  marketValueCents: number;
+  costBasisCents: number | null;
+  gainLossCents: number | null;
+  dayChangeCents: number | null;
+  lotType: HoldingLotType | null;
+  acquiredDate: string | null;
+  grantNumber: string | null;
+  grantedQty: number | null;
+  vestedQty: number | null;
+  unvestedQty: number | null;
+}
+
+export interface ConsolidatedPositionDto {
+  symbol: string;
+  description: string;
+  assetClass: AssetClass;
+  quantity: number;
+  unitPrice: number | null;
+  marketValueCents: number;
+  costBasisCents: number | null;
+  gainLossCents: number | null;
+  gainLossPercent: number | null;
+  dayChangeCents: number | null;
+  weightPercent: number;
+  accountCount: number;
+  accounts: Array<{
+    accountId: number;
+    accountName: string;
+    institution: string | null;
+    quantity: number;
+    marketValueCents: number;
+    costBasisCents: number | null;
+    gainLossCents: number | null;
+    lotCount: number;
+  }>;
+}
+
+export interface InvestmentAccountSummaryDto {
+  accountId: number;
+  accountName: string;
+  institution: string | null;
+  mask: string | null;
+  snapshotId: number;
+  asOfDate: string;
+  sourceType: string;
+  totalValueCents: number;
+  totalCostBasisCents: number | null;
+  totalGainLossCents: number | null;
+  gainLossPercent: number | null;
+  dayChangeCents: number | null;
+  holdingsCount: number;
+  weightPercent: number;
+}
+
+export interface InvestmentSnapshotDto {
+  id: number;
+  accountId: number;
+  accountName: string;
+  institution: string | null;
+  asOfDate: string;
+  sourceType: string;
+  filename: string;
+  totalValueCents: number;
+  totalCostBasisCents: number | null;
+  totalGainLossCents: number | null;
+  dayChangeCents: number | null;
+  holdingsCount: number;
+  createdAt: string;
+}
+
+export interface AssetAllocationItem {
+  assetClass: AssetClass;
+  label: string;
+  color: string;
+  valueCents: number;
+  percent: number;
+  holdingsCount: number;
+}
+
+export interface PortfolioHistoryPoint {
+  date: string;
+  totalValueCents: number;
+  accountsCount: number;
+}
+
+export interface InvestmentsOverviewDto {
+  totals: {
+    totalValueCents: number;
+    totalCostBasisCents: number | null;
+    costBasisCoverageCents: number;
+    totalGainLossCents: number | null;
+    gainLossPercent: number | null;
+    dayChangeCents: number | null;
+    accountsCount: number;
+    uniqueSymbolsCount: number;
+    latestAsOfDate: string | null;
+  };
+  accounts: InvestmentAccountSummaryDto[];
+  allocation: AssetAllocationItem[];
+  positions: ConsolidatedPositionDto[];
+  holdings: InvestmentHoldingDto[];
+  history: PortfolioHistoryPoint[];
+}
+
+export interface HoldingsImportPreviewAccount {
+  accountName: string;
+  institution: string | null;
+  mask: string | null;
+  asOfDate: string;
+  holdingsCount: number;
+  totalValueCents: number;
+  totalCostBasisCents: number | null;
+  totalGainLossCents: number | null;
+  replacesExistingSnapshot: boolean;
+  sampleHoldings: Array<{
+    symbol: string;
+    description: string;
+    assetClass: AssetClass;
+    quantity: number;
+    marketValueCents: number;
+    costBasisCents: number | null;
+    gainLossCents: number | null;
+    lotType: HoldingLotType | null;
+  }>;
+}
+
+export interface HoldingsImportPreview {
+  importerId: string;
+  importerLabel: string;
+  accounts: HoldingsImportPreviewAccount[];
+  totalValueCents: number;
+  totalHoldings: number;
+  warnings: string[];
+}
+
+export interface HoldingsImportResult {
+  importerId: string;
+  snapshots: InvestmentSnapshotDto[];
+  accountsCreated: number;
+  snapshotsReplaced: number;
+  totalHoldingsImported: number;
+  totalValueCents: number;
+  warnings: string[];
+}

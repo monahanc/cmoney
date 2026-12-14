@@ -3,10 +3,14 @@ import type {
   AccountType,
   CategoryDto,
   CategoryKind,
+  HoldingsImportPreview,
+  HoldingsImportResult,
   ImportBatch,
   ImporterInfo,
   ImportPreview,
   ImportResult,
+  InvestmentsOverviewDto,
+  InvestmentSnapshotDto,
   OverviewData,
   RuleDto,
   RuleMatchField,
@@ -380,5 +384,48 @@ export const api = {
 
   deleteImportBatch(id: number) {
     return request<{ deleted: boolean }>(`/api/imports/batches/${id}`, { method: 'DELETE' });
+  },
+
+  // Investments
+  getInvestmentsOverview() {
+    return request<InvestmentsOverviewDto>('/api/investments/overview');
+  },
+
+  listHoldingsImporters() {
+    return request<{ importers: ImporterInfo[] }>('/api/investments/importers');
+  },
+
+  listInvestmentSnapshots() {
+    return request<{ snapshots: InvestmentSnapshotDto[] }>('/api/investments/snapshots');
+  },
+
+  previewHoldingsImport(payload: {
+    content: string;
+    filename: string;
+    importerId?: string;
+    asOfDate?: string;
+  }) {
+    return request<{ preview: HoldingsImportPreview }>('/api/investments/import/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  commitHoldingsImport(payload: {
+    content: string;
+    filename: string;
+    importerId?: string;
+    asOfDate?: string;
+  }) {
+    return request<{ result: HoldingsImportResult }>('/api/investments/import/commit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteInvestmentSnapshot(id: number) {
+    return request<{ deleted: boolean }>(`/api/investments/snapshots/${id}`, {
+      method: 'DELETE',
+    });
   },
 };

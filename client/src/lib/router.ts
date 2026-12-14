@@ -1,10 +1,18 @@
 import { useEffect, useState } from 'react';
 
-export type TabKey = 'overview' | 'transactions' | 'accounts' | 'categories' | 'rules' | 'import';
+export type TabKey =
+  | 'overview'
+  | 'transactions'
+  | 'investments'
+  | 'accounts'
+  | 'categories'
+  | 'rules'
+  | 'import';
 
 export const TAB_PATHS: Record<TabKey, string> = {
   overview: '/',
   transactions: '/transactions',
+  investments: '/investments',
   accounts: '/accounts',
   categories: '/categories',
   rules: '/rules',
@@ -27,6 +35,8 @@ export function pathnameToTab(pathname: string): TabKey {
       return 'overview';
     case '/transactions':
       return 'transactions';
+    case '/investments':
+      return 'investments';
     case '/accounts':
       return 'accounts';
     case '/categories':

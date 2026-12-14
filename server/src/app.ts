@@ -6,6 +6,7 @@ import { cors } from 'hono/cors';
 import { accountsRouter } from './routes/accounts.js';
 import { categoriesRouter } from './routes/categories.js';
 import { importsRouter } from './routes/imports.js';
+import { investmentsRouter } from './routes/investments.js';
 import { overviewRouter } from './routes/overview.js';
 import { rulesRouter } from './routes/rules.js';
 import { tagsRouter } from './routes/tags.js';
@@ -27,6 +28,7 @@ export function createApp(): Hono {
   app.route('/api/tags', tagsRouter);
   app.route('/api/rules', rulesRouter);
   app.route('/api/imports', importsRouter);
+  app.route('/api/investments', investmentsRouter);
 
   app.onError((err, c) => {
     console.error('[cmoney API error]', err);

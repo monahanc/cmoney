@@ -12,6 +12,7 @@ Built with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, **Hono**, a
 - **Hierarchical Categories & Custom Tags**: Parent/child category tree (compatible with `Parent:Child` imports from Quicken Simplifi), category kinds (`expense`, `income`, `transfer`, `uncategorized`), and color-coded tags.
 - **Auto-Categorization Rules**: Priority-ordered matching rules on payee, original payee, account, or notes (`contains`, `starts_with`, `exact`, `regex`) with amount bounds, dry-run preview, and batch application to existing transactions.
 - **Extensible CSV Importer**: Starts with a Quicken Simplifi CSV importer (both web UI upload with preview/dedup and CLI script) built behind a clean `TransactionImporter` interface for adding institution-specific CSV/OFX/QFX adapters later.
+- **Investments & Equity Compensation**: Snapshot-based portfolio tracking with auto-detecting CSV importers for Charles Schwab Positions, U.S. Bancorp Advisors Holdings, Fidelity 401(k) / Portfolio Positions (multi-account), and Stock Plan ESPP & RSU reports (file upload or direct paste). Includes consolidated cross-account position rollups, asset allocation donut, account breakdowns, ESPP/RSU lot & grant tables, and portfolio value history.
 
 ## Quick Start (Development)
 
@@ -68,6 +69,7 @@ Mount a persistent host directory to `/app/data` so your SQLite database survive
 | `pnpm lint` | Run ESLint across the repository |
 | `pnpm test` | Run Vitest unit and importer tests |
 | `pnpm import:simplifi <file>` | Import a Quicken Simplifi CSV directly into SQLite |
+| `pnpm import:holdings <files...>` | Import brokerage holdings CSV snapshots (Schwab, US Bank Advisors, Fidelity, Stock Plan) |
 
 ## Commit Style
 

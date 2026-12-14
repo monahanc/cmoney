@@ -5,6 +5,7 @@ import {
   LayoutDashboard,
   ListOrdered,
   Sparkles,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
@@ -13,6 +14,7 @@ import { buildUrl, navigate, useRouter, type TabKey } from './lib/router';
 import { AccountsPage } from './pages/AccountsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ImportPage } from './pages/ImportPage';
+import { InvestmentsPage } from './pages/InvestmentsPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { RulesPage } from './pages/RulesPage';
 import { TransactionsPage } from './pages/TransactionsPage';
@@ -20,6 +22,7 @@ import { TransactionsPage } from './pages/TransactionsPage';
 const NAV_ITEMS: Array<{ key: TabKey; label: string; shortLabel: string; icon: typeof LayoutDashboard }> = [
   { key: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
   { key: 'transactions', label: 'Transactions', shortLabel: 'Txns', icon: ListOrdered },
+  { key: 'investments', label: 'Investments', shortLabel: 'Invest', icon: TrendingUp },
   { key: 'accounts', label: 'Accounts', shortLabel: 'Accounts', icon: Landmark },
   { key: 'categories', label: 'Categories & Tags', shortLabel: 'Categories', icon: FolderTree },
   { key: 'rules', label: 'Rules', shortLabel: 'Rules', icon: Sparkles },
@@ -174,6 +177,15 @@ export function App() {
           />
         )}
 
+        {activeTab === 'investments' && (
+          <InvestmentsPage
+            refreshKey={refreshKey}
+            onGoToHoldingsImport={() =>
+              navigate(buildUrl('import', { mode: 'holdings' }))
+            }
+          />
+        )}
+
         {activeTab === 'accounts' && (
           <AccountsPage
             accounts={accounts}
@@ -207,12 +219,14 @@ export function App() {
           />
         )}
 
-        {activeTab === 'import' && <ImportPage onImportCommitted={bumpRefresh} />}
+        {activeTab === 'import' && (
+          <ImportPage search={route.search} onImportCommitted={bumpRefresh} />
+        )}
       </main>
 
       {/* Compact / iPad Portrait Bottom Tab Bar */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 safe-bottom">
-        <div className="grid grid-cols-6 max-w-2xl mx-auto">
+        <div className="grid grid-cols-7 max-w-2xl mx-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;

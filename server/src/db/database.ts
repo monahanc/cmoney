@@ -150,12 +150,51 @@ export function initializeSchema(db: Database.Database): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS investment_snapshots (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      as_of_date TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      filename TEXT NOT NULL,
+      total_value_cents INTEGER NOT NULL DEFAULT 0,
+      total_cost_basis_cents INTEGER,
+      total_gain_loss_cents INTEGER,
+      day_change_cents INTEGER,
+      holdings_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(account_id, as_of_date, source_type)
+    );
+
+    CREATE TABLE IF NOT EXISTS investment_holdings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      snapshot_id INTEGER NOT NULL REFERENCES investment_snapshots(id) ON DELETE CASCADE,
+      symbol TEXT NOT NULL,
+      description TEXT NOT NULL,
+      asset_class TEXT NOT NULL DEFAULT 'equity'
+        CHECK (asset_class IN ('equity', 'etf', 'mutual_fund', 'cash', 'fixed_income', 'crypto', 'other')),
+      quantity REAL NOT NULL DEFAULT 0,
+      unit_price REAL,
+      market_value_cents INTEGER NOT NULL,
+      cost_basis_cents INTEGER,
+      gain_loss_cents INTEGER,
+      day_change_cents INTEGER,
+      lot_type TEXT,
+      acquired_date TEXT,
+      grant_number TEXT,
+      granted_qty REAL,
+      vested_qty REAL,
+      unvested_qty REAL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_account_date ON transactions(account_id, date DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id);
     CREATE INDEX IF NOT EXISTS idx_transactions_reviewed ON transactions(is_reviewed);
     CREATE INDEX IF NOT EXISTS idx_transactions_transfer ON transactions(is_transfer, transfer_pair_id);
     CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id);
+    CREATE INDEX IF NOT EXISTS idx_inv_snapshots_account_date ON investment_snapshots(account_id, as_of_date DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_inv_holdings_snapshot ON investment_holdings(snapshot_id);
+    CREATE INDEX IF NOT EXISTS idx_inv_holdings_symbol ON investment_holdings(symbol);
   `);
 
   // Seed core system categories if absent
