@@ -6,14 +6,18 @@ import type {
   AiCategorizeStatusDto,
   AiCategorizeSuggestionDto,
   AiConfidence,
+  AiModelOptionDto,
   CategoryKind,
 } from '../../../shared/types.js';
 import type { DbInstance } from '../db/database.js';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-flash-latest';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const MAX_HISTORY_ROWS = 5000;
 const BATCH_SIZE = 50;
 const BATCH_CONCURRENCY = 2;
+const MODELS_CACHE_TTL_MS = 10 * 60 * 1000;
+
+let cachedModels: { apiKey: string; fetchedAt: number; models: AiModelOptionDto[] } | null = null;
 
 export interface AiCategorizeConfig {
   apiKey: string;
@@ -120,6 +124,7 @@ export interface CategorizePreviewOptions {
   accountId?: number;
   transactionIds?: number[];
   limit?: number;
+  model?: string;
 }
 
 export interface GeminiAssignment {
@@ -205,11 +210,69 @@ export function countUncategorizedBanking(db: DbInstance, accountId?: number): n
   return row.cnt;
 }
 
-export function getAiCategorizeStatus(db: DbInstance): AiCategorizeStatusDto {
+export async function listAvailableGeminiModels(apiKey: string): Promise<AiModelOptionDto[]> {
+  if (!apiKey) return [];
+  const now = Date.now();
+  if (
+    cachedModels &&
+    cachedModels.apiKey === apiKey &&
+    now - cachedModels.fetchedAt < MODELS_CACHE_TTL_MS
+  ) {
+    return cachedModels.models;
+  }
+
+  try {
+    const ai = new GoogleGenAI({ apiKey });
+    const pager = await ai.models.list({ config: { pageSize: 100 } });
+    const models: AiModelOptionDto[] = [];
+    for await (const m of pager) {
+      const rawName = m.name ?? '';
+      const id = rawName.replace(/^models\//, '').trim();
+      if (!id || !id.startsWith('gemini-')) continue;
+      if (id.includes('embedding') || id.includes('imagen') || id.includes('veo') || id.includes('tts') || id.includes('audio')) {
+        continue;
+      }
+      const actions = m.supportedActions ?? [];
+      if (actions.length > 0 && !actions.includes('generateContent')) {
+        continue;
+      }
+      models.push({
+        id,
+        displayName: (m.displayName || id).trim(),
+      });
+    }
+    models.sort((a, b) => {
+      const aFlash = a.id.includes('flash') ? 0 : 1;
+      const bFlash = b.id.includes('flash') ? 0 : 1;
+      if (aFlash !== bFlash) return aFlash - bFlash;
+      return b.id.localeCompare(a.id);
+    });
+    cachedModels = { apiKey, fetchedAt: now, models };
+    return models;
+  } catch (err) {
+    console.warn('[cmoney AI listModels warning]', err instanceof Error ? err.message : err);
+    return [];
+  }
+}
+
+function pickPreferredModel(configuredModel: string, available: AiModelOptionDto[]): string {
+  if (available.length === 0) return configuredModel;
+  if (available.some((m) => m.id === configuredModel)) return configuredModel;
+  const preferred =
+    available.find((m) => m.id === DEFAULT_GEMINI_MODEL) ??
+    available.find((m) => m.id.includes('flash') && !m.id.includes('lite')) ??
+    available.find((m) => m.id.includes('flash')) ??
+    available[0];
+  return preferred.id;
+}
+
+export async function getAiCategorizeStatus(db: DbInstance): Promise<AiCategorizeStatusDto> {
   const cfg = getAiCategorizeConfig();
+  const availableModels = cfg.apiKey ? await listAvailableGeminiModels(cfg.apiKey) : [];
   return {
     configured: cfg.apiKey.length > 0,
-    model: cfg.model,
+    model: pickPreferredModel(cfg.model, availableModels),
+    availableModels,
     uncategorizedCount: countUncategorizedBanking(db),
   };
 }
@@ -527,10 +590,16 @@ export async function previewAiCategorization(
     );
   }
 
+  let selectedModel = options.model?.trim() || cfg.model;
+  if (!generatorOverride && !options.model?.trim()) {
+    const available = await listAvailableGeminiModels(cfg.apiKey);
+    selectedModel = pickPreferredModel(cfg.model, available);
+  }
+
   const ctx = buildCategorizationContext(db, options);
   if (ctx.uncategorized.length === 0) {
     return {
-      model: cfg.model,
+      model: selectedModel,
       totalUncategorized: 0,
       categorizedHistoryCount: ctx.historyCount,
       suggestions: [],
@@ -575,7 +644,7 @@ export async function previewAiCategorization(
     ].join('\n');
 
     return generate({
-      model: cfg.model,
+      model: selectedModel,
       systemInstruction: SYSTEM_INSTRUCTION,
       prompt,
       responseSchema: RESPONSE_SCHEMA,
@@ -636,7 +705,7 @@ export async function previewAiCategorization(
   }
 
   return {
-    model: cfg.model,
+    model: selectedModel,
     totalUncategorized: ctx.uncategorized.length,
     categorizedHistoryCount: ctx.historyCount,
     suggestions,

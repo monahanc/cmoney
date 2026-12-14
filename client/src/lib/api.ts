@@ -467,6 +467,7 @@ export const api = {
     accountId?: number;
     transactionIds?: number[];
     limit?: number;
+    model?: string;
   }) {
     return request<AiCategorizePreviewDto>('/api/ai/categorize/preview', {
       method: 'POST',

@@ -58,7 +58,7 @@ Mount a persistent host directory to `/app/data` so your SQLite database survive
 - `PORT=3000`
 - `HOSTNAME=0.0.0.0`
 - `GEMINI_API_KEY` (optional — enables server-side **Auto-Categorize with Gemini** on the Transactions page)
-- `GEMINI_MODEL` (optional — defaults to `gemini-flash-latest`)
+- `GEMINI_MODEL` (optional — defaults to `gemini-3.8-flash`)
 
 ## Scripts
 

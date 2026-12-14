@@ -62,6 +62,7 @@ export function AiCategorizeModal({
   const [statusInfo, setStatusInfo] = useState<AiCategorizeStatusDto | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
   const [targetAccountId, setTargetAccountId] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>('');
 
   const [preview, setPreview] = useState<AiCategorizePreviewDto | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -93,7 +94,10 @@ export function AiCategorizeModal({
     api
       .getAiCategorizeStatus()
       .then((res) => {
-        if (!cancelled) setStatusInfo(res);
+        if (!cancelled) {
+          setStatusInfo(res);
+          setSelectedModel(res.model);
+        }
       })
       .catch((err) => {
         if (!cancelled) {
@@ -133,6 +137,7 @@ export function AiCategorizeModal({
     try {
       const res = await api.previewAiCategorize({
         accountId: targetAccountId ? Number(targetAccountId) : undefined,
+        model: selectedModel || undefined,
       });
       setPreview(res);
       setSelectedIds(new Set(res.suggestions.map((s) => s.transactionId)));
@@ -221,7 +226,9 @@ export function AiCategorizeModal({
               </h2>
               <p className="text-xs text-slate-500 truncate">
                 Uses your categorized transaction history and rules as context
-                {statusInfo ? ` · Model: ${statusInfo.model}` : ''}
+                {selectedModel || statusInfo?.model
+                  ? ` · Model: ${selectedModel || statusInfo?.model}`
+                  : ''}
               </p>
             </div>
           </div>
@@ -327,6 +334,26 @@ export function AiCategorizeModal({
                         ))}
                       </select>
                     </div>
+
+                    {statusInfo && statusInfo.availableModels.length > 0 && (
+                      <div className="sm:w-56">
+                        <label className="block text-xs font-semibold text-slate-600 mb-1">
+                          Gemini Model
+                        </label>
+                        <select
+                          value={selectedModel}
+                          onChange={(e) => setSelectedModel(e.target.value)}
+                          disabled={previewBusy}
+                          className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm min-h-[44px]"
+                        >
+                          {statusInfo.availableModels.map((m) => (
+                            <option key={m.id} value={m.id}>
+                              {m.id}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     <button
                       type="button"

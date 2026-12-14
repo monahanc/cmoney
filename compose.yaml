@@ -10,7 +10,7 @@ services:
       - DATABASE_PATH=/app/data/cmoney.db
       - TZ=America/Los_Angeles
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
-      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-flash-latest}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
     volumes:
       - ./data:/app/data
     ports:

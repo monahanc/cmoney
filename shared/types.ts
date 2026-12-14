@@ -498,9 +498,15 @@ export interface TaxYearSummaryDto {
 
 export type AiConfidence = 'high' | 'medium' | 'low';
 
+export interface AiModelOptionDto {
+  id: string;
+  displayName: string;
+}
+
 export interface AiCategorizeStatusDto {
   configured: boolean;
   model: string;
+  availableModels: AiModelOptionDto[];
   uncategorizedCount: number;
 }
 

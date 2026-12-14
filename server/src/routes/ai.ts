@@ -14,6 +14,7 @@ const previewSchema = z.object({
   accountId: z.number().int().positive().optional(),
   transactionIds: z.array(z.number().int().positive()).max(500).optional(),
   limit: z.number().int().min(1).max(500).optional(),
+  model: z.string().trim().min(1).max(120).optional(),
 });
 
 const applySchema = z.object({
@@ -29,9 +30,9 @@ const applySchema = z.object({
   markReviewed: z.boolean().default(false),
 });
 
-aiRouter.get('/categorize/status', (c) => {
+aiRouter.get('/categorize/status', async (c) => {
   const db = getDb();
-  return c.json(getAiCategorizeStatus(db));
+  return c.json(await getAiCategorizeStatus(db));
 });
 
 aiRouter.post('/categorize/preview', async (c) => {
