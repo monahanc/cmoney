@@ -59,6 +59,22 @@ cmoney/
 - Start production server: `pnpm start`
 - CLI Simplifi import: `pnpm import:simplifi "<path-to-csv>"`
 
+## Commit Convention
+
+Follow [Conventional Commits v1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) for all commit messages:
+
+```text
+<type>[optional scope]: <concise imperative description>
+```
+
+- **Types:** `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`, `perf`, `style`
+- **Common scopes:** `client`, `server`, `db`, `importers`, `rules`, `docker`
+- Use `!` after the type/scope (or a `BREAKING CHANGE:` footer) for breaking changes.
+- Examples:
+  - `feat(importers): add Chase CSV transaction parser`
+  - `fix(client): restore scroll position on browser back navigation`
+  - `docs: document NAS Tailscale Traefik labels`
+
 ## Security & Data Hygiene
 
 - **NEVER** commit `.db`, `.db-wal`, `.db-shm`, `.csv`, `.ofx`, `.qfx`, or `.env` files.

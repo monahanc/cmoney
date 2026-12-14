@@ -61,13 +61,17 @@ Mount a persistent host directory to `/app/data` so your SQLite database survive
 
 | Command | Description |
 | :--- | :--- |
-| `pnpm dev` | Run Hono API (`tsx watch`) and Vite dev server concurrently |
+| `pnpm dev` | Run Hono API (`node --watch --import tsx`) and Vite dev server concurrently |
 | `pnpm build` | Type-check and build both client bundle and server JS into `dist/` |
 | `pnpm start` | Run the production server serving both `/api/*` and `dist/client` |
 | `pnpm typecheck` | Type-check client, shared, and server TypeScript configs |
 | `pnpm lint` | Run ESLint across the repository |
 | `pnpm test` | Run Vitest unit and importer tests |
 | `pnpm import:simplifi <file>` | Import a Quicken Simplifi CSV directly into SQLite |
+
+## Commit Style
+
+This repository follows [Conventional Commits v1.0.0](https://www.conventionalcommits.org/en/v1.0.0/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`, etc.).
 
 ## Security & Privacy
 
