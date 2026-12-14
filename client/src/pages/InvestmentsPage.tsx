@@ -1,12 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowUpRight,
   Award,
   Briefcase,
   ChevronDown,
   ChevronRight,
+  FileText,
   Layers,
+  ListOrdered,
   PieChart as PieChartIcon,
   Search,
   TrendingUp,
@@ -26,15 +29,21 @@ import {
   YAxis,
 } from 'recharts';
 import { formatCents, formatIsoDateShort } from '@shared/format';
-import type { AssetClass, InvestmentsOverviewDto } from '@shared/types';
+import type {
+  AssetClass,
+  InvestmentsOverviewDto,
+  TaxYearSummaryDto,
+  TransactionDto,
+} from '@shared/types';
 import { api } from '../lib/api';
 
 interface InvestmentsPageProps {
   refreshKey: number;
   onGoToHoldingsImport: () => void;
+  onViewInvestmentActivity: (accountId?: number | null) => void;
 }
 
-type ViewTab = 'positions' | 'accounts' | 'equity';
+type ViewTab = 'positions' | 'accounts' | 'equity' | 'activity' | 'tax';
 type SortKey = 'value_desc' | 'gain_desc' | 'gain_asc' | 'symbol_asc';
 
 const ASSET_LABELS: Record<AssetClass, string> = {
@@ -62,7 +71,11 @@ function formatPrice(price: number | null): string {
   }).format(price);
 }
 
-export function InvestmentsPage({ refreshKey, onGoToHoldingsImport }: InvestmentsPageProps) {
+export function InvestmentsPage({
+  refreshKey,
+  onGoToHoldingsImport,
+  onViewInvestmentActivity,
+}: InvestmentsPageProps) {
   const [data, setData] = useState<InvestmentsOverviewDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +86,59 @@ export function InvestmentsPage({ refreshKey, onGoToHoldingsImport }: Investment
   const [selectedAccountId, setSelectedAccountId] = useState<number | null>(null);
   const [sortBy, setSortBy] = useState<SortKey>('value_desc');
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
+
+  const [activityRows, setActivityRows] = useState<TransactionDto[]>([]);
+  const [activityTotal, setActivityTotal] = useState(0);
+  const [activityLoading, setActivityLoading] = useState(false);
+
+  const [taxYear, setTaxYear] = useState<number | undefined>(undefined);
+  const [taxData, setTaxData] = useState<TaxYearSummaryDto | null>(null);
+  const [taxLoading, setTaxLoading] = useState(false);
+
+  useEffect(() => {
+    if (viewTab !== 'activity') return;
+    let cancelled = false;
+    setActivityLoading(true);
+    api
+      .listTransactions({
+        scope: 'investments',
+        accountId: selectedAccountId ?? undefined,
+        q: search.trim() || undefined,
+        limit: 100,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setActivityRows(res.transactions);
+          setActivityTotal(res.total);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setActivityLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewTab, selectedAccountId, search, refreshKey]);
+
+  useEffect(() => {
+    if (viewTab !== 'tax') return;
+    let cancelled = false;
+    setTaxLoading(true);
+    api
+      .getTaxSummary(taxYear)
+      .then((res) => {
+        if (!cancelled) {
+          setTaxData(res);
+          if (taxYear === undefined) setTaxYear(res.year);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTaxLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewTab, taxYear, refreshKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -592,9 +658,33 @@ export function InvestmentsPage({ refreshKey, onGoToHoldingsImport }: Investment
                   ESPP &amp; RSU ({equityCompLots.espp.length + equityCompLots.rsu.length})
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setViewTab('activity')}
+                className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  viewTab === 'activity'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ListOrdered className="h-3.5 w-3.5" />
+                Activity
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewTab('tax')}
+                className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition ${
+                  viewTab === 'tax'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Tax Summary
+              </button>
             </div>
 
-            {viewTab !== 'equity' && (
+            {viewTab !== 'equity' && viewTab !== 'tax' && (
               <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
                 <div className="relative min-w-52 flex-1 sm:max-w-xs">
                   <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -939,6 +1029,309 @@ export function InvestmentsPage({ refreshKey, onGoToHoldingsImport }: Investment
                   </table>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+        {/* View 4: Investment Activity Ledger (shared unified transactions table) */}
+        {viewTab === 'activity' && (
+          <div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/50 px-4 py-2.5 text-xs text-slate-500">
+              <span>
+                Showing {activityRows.length} of {activityTotal.toLocaleString()} investment
+                transactions
+              </span>
+              <button
+                type="button"
+                onClick={() => onViewInvestmentActivity(selectedAccountId)}
+                className="font-semibold text-blue-600 hover:text-blue-700"
+              >
+                Open in Full Transactions Ledger →
+              </button>
+            </div>
+            {activityLoading ? (
+              <div className="p-10 text-center text-sm text-slate-400">
+                Loading investment activity...
+              </div>
+            ) : activityRows.length === 0 ? (
+              <div className="p-10 text-center text-sm text-slate-400">
+                No investment transactions imported yet. Upload brokerage activity CSVs on the
+                Import tab.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50/80 uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Date</th>
+                      <th className="px-3 py-2.5 font-semibold">Account</th>
+                      <th className="px-3 py-2.5 font-semibold">Activity</th>
+                      <th className="px-3 py-2.5 font-semibold">Symbol / Details</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Qty</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Price</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activityRows.map((tx) => (
+                      <tr key={tx.id} className="hover:bg-slate-50">
+                        <td className="tabular-nums whitespace-nowrap px-4 py-2.5 text-slate-600">
+                          {formatIsoDateShort(tx.date)}
+                        </td>
+                        <td className="max-w-44 truncate px-3 py-2.5 text-slate-600">
+                          {tx.accountName}
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium capitalize text-slate-700">
+                            {(tx.activityType ?? 'other').replace(/_/g, ' ')}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            {tx.symbol && (
+                              <span className="font-bold text-slate-900">{tx.symbol}</span>
+                            )}
+                            <span className="max-w-xs truncate text-slate-600">{tx.payee}</span>
+                            {tx.transferPeer && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
+                                <ArrowLeftRight className="h-2.5 w-2.5" />
+                                {tx.transferPeer.accountName}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="tabular-nums px-3 py-2.5 text-right text-slate-700">
+                          {tx.quantity !== null ? formatQty(tx.quantity) : '—'}
+                        </td>
+                        <td className="tabular-nums px-3 py-2.5 text-right text-slate-600">
+                          {formatPrice(tx.unitPrice)}
+                        </td>
+                        <td
+                          className={`tabular-nums px-4 py-2.5 text-right font-semibold ${
+                            tx.amountCents > 0 ? 'text-emerald-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {formatCents(tx.amountCents, { showPlus: tx.amountCents > 0 })}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* View 5: Tax Year Summary (1099-DIV, 1099-INT, 1099-B, 401k, Equity Comp) */}
+        {viewTab === 'tax' && (
+          <div className="p-5 space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Tax Season Summary ({taxData?.year ?? ''})
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Compiled from unified banking &amp; brokerage transactions (informational — verify
+                  against official 1099/W-2 forms).
+                </p>
+              </div>
+              {taxData && taxData.availableYears.length > 0 && (
+                <select
+                  aria-label="Tax year"
+                  value={taxYear ?? taxData.year}
+                  onChange={(e) => setTaxYear(Number(e.target.value))}
+                  className="min-h-10 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-900"
+                >
+                  {taxData.availableYears.map((yr) => (
+                    <option key={yr} value={yr}>
+                      Tax Year {yr}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {taxLoading || !taxData ? (
+              <div className="py-10 text-center text-sm text-slate-400">
+                Compiling tax year summary...
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <p className="text-xs font-semibold uppercase text-slate-500">
+                      1099-DIV Dividends
+                    </p>
+                    <p className="tabular-nums mt-1.5 text-xl font-bold text-slate-900">
+                      {formatCents(taxData.taxableDividends.totalCents)}
+                    </p>
+                    <p className="tabular-nums mt-1 text-xs text-slate-500">
+                      Qualified {formatCents(taxData.taxableDividends.qualifiedCents)} · Foreign tax{' '}
+                      {formatCents(taxData.taxableDividends.foreignTaxPaidCents)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <p className="text-xs font-semibold uppercase text-slate-500">
+                      1099-INT Interest
+                    </p>
+                    <p className="tabular-nums mt-1.5 text-xl font-bold text-slate-900">
+                      {formatCents(taxData.taxableInterest.totalCents)}
+                    </p>
+                    <p className="tabular-nums mt-1 text-xs text-slate-500">
+                      Bank {formatCents(taxData.taxableInterest.bankingCents)} · Brokerage{' '}
+                      {formatCents(taxData.taxableInterest.brokerageCents)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <p className="text-xs font-semibold uppercase text-slate-500">
+                      1099-B Sales Proceeds
+                    </p>
+                    <p className="tabular-nums mt-1.5 text-xl font-bold text-slate-900">
+                      {formatCents(taxData.taxableSales.totalProceedsCents)}
+                    </p>
+                    <p className="tabular-nums mt-1 text-xs text-slate-500">
+                      {taxData.taxableSales.count} taxable sales · Fees{' '}
+                      {formatCents(taxData.taxableSales.totalFeesCents)}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                    <p className="text-xs font-semibold uppercase text-slate-500">
+                      401(k) Contributions
+                    </p>
+                    <p className="tabular-nums mt-1.5 text-xl font-bold text-emerald-700">
+                      {formatCents(taxData.retirement401k.employeeDeferralCents)}
+                    </p>
+                    <p className="tabular-nums mt-1 text-xs text-slate-500">
+                      Employer match {formatCents(taxData.retirement401k.employerMatchCents)}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Dividends & Interest Breakdown */}
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                  <div className="rounded-xl border border-slate-200 overflow-hidden">
+                    <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
+                      Taxable Dividends &amp; Foreign Tax by Ticker
+                    </div>
+                    {taxData.taxableDividends.byHolding.length === 0 ? (
+                      <p className="p-4 text-xs text-slate-400">No taxable dividends in {taxData.year}.</p>
+                    ) : (
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-100 text-slate-500">
+                          <tr>
+                            <th className="px-3 py-2 font-semibold">Symbol</th>
+                            <th className="px-3 py-2 text-right font-semibold">Qualified</th>
+                            <th className="px-3 py-2 text-right font-semibold">Ordinary</th>
+                            <th className="px-3 py-2 text-right font-semibold">Foreign Tax</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {taxData.taxableDividends.byHolding.map((d) => (
+                            <tr key={`${d.accountName}-${d.symbol}`}>
+                              <td className="px-3 py-2 font-bold text-slate-900">{d.symbol}</td>
+                              <td className="tabular-nums px-3 py-2 text-right text-slate-700">
+                                {formatCents(d.qualifiedCents)}
+                              </td>
+                              <td className="tabular-nums px-3 py-2 text-right text-slate-700">
+                                {formatCents(d.ordinaryCents)}
+                              </td>
+                              <td className="tabular-nums px-3 py-2 text-right text-amber-700">
+                                {d.foreignTaxCents > 0 ? formatCents(d.foreignTaxCents) : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+
+                  <div className="space-y-4">
+                    <div className="rounded-xl border border-slate-200 overflow-hidden">
+                      <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
+                        Interest Income by Account (1099-INT)
+                      </div>
+                      {taxData.taxableInterest.byAccount.length === 0 ? (
+                        <p className="p-4 text-xs text-slate-400">No interest recorded in {taxData.year}.</p>
+                      ) : (
+                        <div className="divide-y divide-slate-100">
+                          {taxData.taxableInterest.byAccount.map((acc) => (
+                            <div
+                              key={acc.accountName}
+                              className="flex items-center justify-between px-4 py-2.5 text-xs"
+                            >
+                              <span className="font-medium text-slate-800">{acc.accountName}</span>
+                              <span className="tabular-nums font-semibold text-slate-900">
+                                {formatCents(acc.amountCents)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {taxData.equityComp.taxWithholdingCents > 0 && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-950">
+                        <p className="font-semibold">Stock Plan Tax Withholding</p>
+                        <p className="tabular-nums mt-1">
+                          Total company tax withholding (SP Company Due):{' '}
+                          <strong>{formatCents(taxData.equityComp.taxWithholdingCents)}</strong> ·
+                          Stock plan sales ({taxData.equityComp.salesCount}):{' '}
+                          <strong>{formatCents(taxData.equityComp.salesProceedsCents)}</strong>
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Taxable Sales Log (1099-B) */}
+                {taxData.taxableSales.items.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 overflow-hidden">
+                    <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
+                      Taxable Security Sales Log (1099-B Activity — {taxData.taxableSales.count}{' '}
+                      trades)
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-100 text-slate-500">
+                          <tr>
+                            <th className="px-3 py-2 font-semibold">Trade Date</th>
+                            <th className="px-3 py-2 font-semibold">Account</th>
+                            <th className="px-3 py-2 font-semibold">Symbol</th>
+                            <th className="px-3 py-2 text-right font-semibold">Qty Sold</th>
+                            <th className="px-3 py-2 text-right font-semibold">Price</th>
+                            <th className="px-3 py-2 text-right font-semibold">Fees</th>
+                            <th className="px-3 py-2 text-right font-semibold">Proceeds</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {taxData.taxableSales.items.map((s) => (
+                            <tr key={s.id}>
+                              <td className="tabular-nums px-3 py-2 text-slate-600">{s.date}</td>
+                              <td className="px-3 py-2 text-slate-600">{s.accountName}</td>
+                              <td className="px-3 py-2 font-bold text-slate-900">{s.symbol}</td>
+                              <td className="tabular-nums px-3 py-2 text-right text-slate-700">
+                                {formatQty(s.quantity)}
+                              </td>
+                              <td className="tabular-nums px-3 py-2 text-right text-slate-600">
+                                {formatPrice(s.unitPrice)}
+                              </td>
+                              <td className="tabular-nums px-3 py-2 text-right text-slate-500">
+                                {s.feesCents > 0 ? formatCents(s.feesCents) : '—'}
+                              </td>
+                              <td className="tabular-nums px-3 py-2 text-right font-semibold text-slate-900">
+                                {formatCents(s.proceedsCents)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
           </div>
         )}

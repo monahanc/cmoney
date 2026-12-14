@@ -85,6 +85,7 @@ export function App() {
       startDate: filters.startDate,
       endDate: filters.endDate,
       status: filters.status && filters.status !== 'all' ? filters.status : undefined,
+      scope: filters.scope && filters.scope !== 'banking' ? filters.scope : undefined,
       sort: filters.sort && filters.sort !== 'date_desc' ? filters.sort : undefined,
     });
     navigate(url);
@@ -183,6 +184,13 @@ export function App() {
             refreshKey={refreshKey}
             onGoToHoldingsImport={() =>
               navigate(buildUrl('import', { mode: 'holdings' }))
+            }
+            onViewInvestmentActivity={(accountId) =>
+              navigateToTransactions({
+                scope: 'investments',
+                accountId: accountId ?? undefined,
+                status: 'all',
+              })
             }
           />
         )}

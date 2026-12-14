@@ -85,12 +85,20 @@ export function previewImport(
   params: { content: string; filename: string; importerId?: string },
 ): ImportPreview {
   const importer = resolveImporter(params.content, params.importerId, params.filename);
-  const existingAccounts = (
-    db.prepare(`SELECT name FROM accounts`).all() as Array<{ name: string }>
-  ).map((r) => r.name);
-  const existingAccountLower = new Set(existingAccounts.map((a) => a.toLowerCase()));
+  const existingAccounts = db
+    .prepare(`SELECT id, name, institution, account_type, mask FROM accounts`)
+    .all() as Array<{
+    id: number;
+    name: string;
+    institution: string | null;
+    account_type: AccountType;
+    mask: string | null;
+  }>;
 
-  const parsed = importer.parse(params.content, { knownAccountNames: existingAccounts });
+  const parsed = importer.parse(params.content, {
+    knownAccountNames: existingAccounts.map((a) => a.name),
+    filename: params.filename,
+  });
 
   const existingHashes = new Set<string>(
     (
@@ -100,14 +108,42 @@ export function previewImport(
     ).map((r) => r.dedup_hash),
   );
 
+  const matchExistingAccount = (
+    name: string,
+    accountType: AccountType,
+    institution: string | null,
+    mask: string | null,
+  ) => {
+    const byName = existingAccounts.find((a) => a.name.toLowerCase() === name.toLowerCase());
+    if (byName) return byName;
+    if (accountType === 'investment' && institution && mask) {
+      return existingAccounts.find(
+        (a) =>
+          a.account_type === 'investment' &&
+          a.institution?.toLowerCase() === institution.toLowerCase() &&
+          a.mask === mask,
+      );
+    }
+    return undefined;
+  };
+
   const accountsDetectedSet = new Set<string>();
+  const newAccountsSet = new Set<string>();
   let rowsNew = 0;
   let rowsDuplicate = 0;
   let minDate: string | null = null;
   let maxDate: string | null = null;
 
   const previewRows = parsed.transactions.map((tx) => {
-    accountsDetectedSet.add(tx.accountName);
+    const matched = matchExistingAccount(
+      tx.accountName,
+      tx.inferredAccountType,
+      tx.inferredInstitution,
+      tx.inferredMask,
+    );
+    const resolvedName = matched?.name ?? tx.accountName;
+    accountsDetectedSet.add(resolvedName);
+    if (!matched) newAccountsSet.add(resolvedName);
     if (!minDate || tx.date < minDate) minDate = tx.date;
     if (!maxDate || tx.date > maxDate) maxDate = tx.date;
 
@@ -120,7 +156,7 @@ export function previewImport(
 
     return {
       date: tx.date,
-      accountName: tx.accountName,
+      accountName: resolvedName,
       payee: tx.payee,
       categoryFullName: tx.categoryFullName,
       amountCents: tx.amountCents,
@@ -132,9 +168,7 @@ export function previewImport(
   });
 
   const accountsDetected = Array.from(accountsDetectedSet).sort();
-  const newAccounts = accountsDetected.filter(
-    (name) => !existingAccountLower.has(name.toLowerCase()),
-  );
+  const newAccounts = Array.from(newAccountsSet).sort();
 
   return {
     importerId: importer.id,
@@ -156,8 +190,14 @@ export function commitImport(
 ): ImportResult {
   const importer = resolveImporter(params.content, params.importerId, params.filename);
   const existingAccounts = db
-    .prepare(`SELECT id, name FROM accounts`)
-    .all() as Array<{ id: number; name: string }>;
+    .prepare(`SELECT id, name, institution, account_type, mask FROM accounts`)
+    .all() as Array<{
+    id: number;
+    name: string;
+    institution: string | null;
+    account_type: AccountType;
+    mask: string | null;
+  }>;
 
   const accountIdByLower = new Map<string, number>(
     existingAccounts.map((a) => [a.name.toLowerCase(), a.id]),
@@ -165,6 +205,7 @@ export function commitImport(
 
   const parsed = importer.parse(params.content, {
     knownAccountNames: existingAccounts.map((a) => a.name),
+    filename: params.filename,
   });
 
   const rules = params.applyRules === false ? [] : getEnabledRules(db);
@@ -190,10 +231,12 @@ export function commitImport(
   const insertTx = db.prepare(`
     INSERT INTO transactions (
       account_id, date, payee, original_payee, category_id, amount_cents,
-      is_reviewed, is_excluded, is_transfer, notes, import_batch_id, import_source, dedup_hash
+      is_reviewed, is_excluded, is_transfer, notes, import_batch_id, import_source, dedup_hash,
+      activity_type, symbol, quantity, unit_price, fees_cents, settlement_date
     ) VALUES (
       @accountId, @date, @payee, @originalPayee, @categoryId, @amountCents,
-      @isReviewed, @isExcluded, @isTransfer, @notes, @importBatchId, @importSource, @dedupHash
+      @isReviewed, @isExcluded, @isTransfer, @notes, @importBatchId, @importSource, @dedupHash,
+      @activityType, @symbol, @quantity, @unitPrice, @feesCents, @settlementDate
     )
   `);
   const insertTxTag = db.prepare(`
@@ -215,6 +258,18 @@ export function commitImport(
 
       const acctKey = tx.accountName.toLowerCase();
       let accountId = accountIdByLower.get(acctKey);
+      if (!accountId && tx.inferredAccountType === 'investment' && tx.inferredInstitution && tx.inferredMask) {
+        const matched = existingAccounts.find(
+          (a) =>
+            a.account_type === 'investment' &&
+            a.institution?.toLowerCase() === tx.inferredInstitution?.toLowerCase() &&
+            a.mask === tx.inferredMask,
+        );
+        if (matched) {
+          accountId = matched.id;
+          accountIdByLower.set(acctKey, accountId);
+        }
+      }
       if (!accountId) {
         const res = insertAccount.run({
           name: tx.accountName,
@@ -224,6 +279,13 @@ export function commitImport(
         });
         accountId = Number(res.lastInsertRowid);
         accountIdByLower.set(acctKey, accountId);
+        existingAccounts.push({
+          id: accountId,
+          name: tx.accountName,
+          institution: tx.inferredInstitution,
+          account_type: tx.inferredAccountType,
+          mask: tx.inferredMask,
+        });
         accountsCreated++;
       }
 
@@ -267,6 +329,12 @@ export function commitImport(
         importBatchId: batchId,
         importSource: importer.id,
         dedupHash: tx.dedupHash,
+        activityType: tx.activityType ?? null,
+        symbol: tx.symbol ?? null,
+        quantity: tx.quantity ?? null,
+        unitPrice: tx.unitPrice ?? null,
+        feesCents: tx.feesCents ?? null,
+        settlementDate: tx.settlementDate ?? null,
       });
 
       const txId = Number(txRes.lastInsertRowid);

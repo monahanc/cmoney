@@ -58,7 +58,8 @@ cmoney/
 - Production build: `pnpm build`
 - Start production server: `pnpm start`
 - CLI Simplifi import: `pnpm import:simplifi "<path-to-csv>"`
-- CLI Holdings import: `pnpm import:holdings "<holdings1.csv>" ["<holdings2.csv>" ...]`
+- CLI Unified Transactions import (banking & brokerage): `pnpm import:tx "<file1.csv>" ["<file2.csv>" ...]`
+- CLI Holdings checkpoint import: `pnpm import:holdings "<holdings1.csv>" ["<holdings2.csv>" ...]`
 
 ## Commit Convention
 

@@ -66,6 +66,85 @@ export function autoMatchTransfers(db: Database.Database, maxDayDiff = 3): numbe
         matchedPairs++;
       }
     }
+
+    // Pass 2: Link unmatched investment deposits/withdrawals to opposite-sign banking transactions
+    // (e.g. Checking "Natl Fin Svc Llc" outflow <-> U.S. Bancorp Advisors "Deposit" inflow)
+    const invTransferCat = db
+      .prepare(`SELECT id FROM categories WHERE full_name = 'Transfer:Investment Transfer'`)
+      .get() as { id: number } | undefined;
+
+    const invTransfers = db
+      .prepare(
+        `SELECT t.id, t.account_id, t.date, t.amount_cents
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE a.account_type = 'investment'
+           AND t.transfer_pair_id IS NULL
+           AND t.is_transfer = 1
+           AND t.amount_cents != 0
+         ORDER BY t.date ASC, t.id ASC`,
+      )
+      .all() as Array<{ id: number; account_id: number; date: string; amount_cents: number }>;
+
+    const bankCandidates = db
+      .prepare(
+        `SELECT t.id, t.account_id, t.date, t.amount_cents, c.full_name AS category_full_name
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN categories c ON c.id = t.category_id
+         WHERE a.account_type != 'investment'
+           AND t.transfer_pair_id IS NULL
+           AND t.amount_cents != 0
+         ORDER BY t.date ASC, t.id ASC`,
+      )
+      .all() as Array<{
+      id: number;
+      account_id: number;
+      date: string;
+      amount_cents: number;
+      category_full_name: string | null;
+    }>;
+
+    const usedBankIds = new Set<number>();
+    const linkBankWithCat = db.prepare(`
+      UPDATE transactions
+      SET transfer_pair_id = ?,
+          is_transfer = 1,
+          is_excluded = 1,
+          category_id = COALESCE(?, category_id),
+          updated_at = datetime('now')
+      WHERE id = ?
+    `);
+
+    for (const invTx of invTransfers) {
+      let bestBank: (typeof bankCandidates)[number] | null = null;
+      let bestDiff = Infinity;
+
+      for (const bTx of bankCandidates) {
+        if (usedBankIds.has(bTx.id)) continue;
+        if (bTx.amount_cents !== -invTx.amount_cents) continue;
+        const diff = daysBetween(invTx.date, bTx.date);
+        if (diff <= maxDayDiff && diff < bestDiff) {
+          bestDiff = diff;
+          bestBank = bTx;
+        }
+      }
+
+      if (bestBank) {
+        usedBankIds.add(bestBank.id);
+        const shouldSetCat =
+          !bestBank.category_full_name ||
+          bestBank.category_full_name === 'Uncategorized' ||
+          bestBank.category_full_name === 'Personal Income';
+        linkStmt.run(bestBank.id, invTx.id);
+        linkBankWithCat.run(
+          invTx.id,
+          shouldSetCat && invTransferCat ? invTransferCat.id : null,
+          bestBank.id,
+        );
+        matchedPairs++;
+      }
+    }
   });
 
   run();

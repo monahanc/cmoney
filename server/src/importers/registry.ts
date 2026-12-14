@@ -1,12 +1,22 @@
 import type { ImporterInfo } from '../../../shared/types.js';
+import { etradeActivityImporter } from './etradeActivity.js';
+import { fidelity401kTransactionsImporter } from './fidelity401kTransactions.js';
+import { schwabTransactionsImporter } from './schwabTransactions.js';
 import { simplifiCsvImporter } from './simplifi.js';
 import type { TransactionImporter } from './types.js';
+import { usbankAdvisorsActivitiesImporter } from './usbankAdvisorsActivities.js';
 
 /**
- * Central registry of transaction importers.
- * Add institution-specific CSV/OFX/QFX adapters here as you expand cmoney.
+ * Unified registry of ALL transaction/activity CSV importers (both Banking & Investments).
+ * Order matters for auto-detection: specific brokerage headers before generic Simplifi fallback.
  */
-const IMPORTERS: TransactionImporter[] = [simplifiCsvImporter];
+const IMPORTERS: TransactionImporter[] = [
+  simplifiCsvImporter,
+  schwabTransactionsImporter,
+  usbankAdvisorsActivitiesImporter,
+  fidelity401kTransactionsImporter,
+  etradeActivityImporter,
+];
 
 export function listImporters(): ImporterInfo[] {
   return IMPORTERS.map((imp) => ({

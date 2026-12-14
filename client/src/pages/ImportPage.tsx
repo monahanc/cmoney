@@ -69,7 +69,7 @@ export function ImportPage({ search, onImportCommitted }: ImportPageProps) {
             }`}
           >
             <Landmark className="h-3.5 w-3.5" />
-            Banking Transactions
+            Transactions (Bank &amp; Brokerage)
           </button>
           <button
             type="button"
@@ -81,7 +81,7 @@ export function ImportPage({ search, onImportCommitted }: ImportPageProps) {
             }`}
           >
             <Briefcase className="h-3.5 w-3.5" />
-            Investment Holdings
+            Holdings Checkpoint
           </button>
         </div>
       </div>
@@ -104,6 +104,8 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
 
   const [filename, setFilename] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string | null>(null);
+  const [pasteMode, setPasteMode] = useState(false);
+  const [pasteText, setPasteText] = useState('');
   const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [commitResult, setCommitResult] = useState<ImportResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -114,14 +116,10 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
     const [impRes, batchRes] = await Promise.all([api.listImporters(), api.listImportBatches()]);
     setImporters(impRes.importers);
     setBatches(batchRes.batches);
-    if (!selectedImporter && impRes.importers.length > 0) {
-      setSelectedImporter(impRes.importers[0].id);
-    }
   };
 
   useEffect(() => {
     loadMetadata();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const runPreview = async (name: string, content: string, importerId?: string) => {
@@ -238,6 +236,9 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
               }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
             >
+              <option value="">
+                Auto-detect (Simplifi, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE)
+              </option>
               {importers.map((imp) => (
                 <option key={imp.id} value={imp.id}>
                   {imp.label}
@@ -264,46 +265,88 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
           </div>
         </div>
 
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            const dropped = e.dataTransfer.files[0];
-            if (dropped) handleFile(dropped);
-          }}
-          onClick={() => fileInputRef.current?.click()}
-          className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition ${
-            isDragging
-              ? 'border-blue-500 bg-blue-50/60'
-              : 'border-slate-300 bg-slate-50/50 hover:border-slate-400 hover:bg-slate-50'
-          }`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,text/csv"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) handleFile(f);
-              e.target.value = '';
-            }}
-          />
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-blue-600 shadow-xs ring-1 ring-slate-200">
-            <Upload className="h-6 w-6" />
-          </div>
-          <p className="mt-3 text-sm font-semibold text-slate-900">
-            {filename ? filename : 'Drop a banking CSV file here, or tap to choose from Files'}
+        <div className="flex items-center justify-between">
+          <p className="text-xs text-slate-500">
+            Supports Simplifi, Schwab, U.S. Bancorp Advisors, Fidelity 401(k), and E*TRADE activity
+            CSVs. Duplicates are automatically skipped and transfers auto-linked.
           </p>
-          <p className="mt-1 text-xs text-slate-500">
-            Supports Quicken Simplifi CSV exports. Duplicate rows are automatically skipped.
-          </p>
+          <button
+            type="button"
+            onClick={() => setPasteMode((v) => !v)}
+            className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-blue-600 hover:text-blue-700"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5" />
+            {pasteMode ? 'Switch to File Upload' : 'Paste CSV Text Instead'}
+          </button>
         </div>
+
+        {pasteMode ? (
+          <div className="space-y-3">
+            <textarea
+              rows={8}
+              value={pasteText}
+              onChange={(e) => setPasteText(e.target.value)}
+              placeholder="Paste transaction/activity CSV contents here (e.g. E*TRADE / Morgan Stanley activity)..."
+              className="w-full rounded-xl border border-slate-200 bg-slate-50/70 p-3 font-mono text-xs text-slate-900 focus:border-blue-500 focus:bg-white focus:outline-none"
+            />
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={loading || !pasteText.trim()}
+                onClick={async () => {
+                  const name = 'pasted-activity.csv';
+                  setFilename(name);
+                  setFileContent(pasteText);
+                  await runPreview(name, pasteText, selectedImporter);
+                }}
+                className="min-h-10 rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
+              >
+                {loading ? 'Parsing...' : 'Preview Pasted CSV'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const dropped = e.dataTransfer.files[0];
+              if (dropped) handleFile(dropped);
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition ${
+              isDragging
+                ? 'border-blue-500 bg-blue-50/60'
+                : 'border-slate-300 bg-slate-50/50 hover:border-slate-400 hover:bg-slate-50'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv,text/csv"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleFile(f);
+                e.target.value = '';
+              }}
+            />
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-white text-blue-600 shadow-xs ring-1 ring-slate-200">
+              <Upload className="h-6 w-6" />
+            </div>
+            <p className="mt-3 text-sm font-semibold text-slate-900">
+              {filename ? filename : 'Drop a transaction CSV file here, or tap to choose from Files'}
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Works for both banking (Simplifi) and brokerage activity exports.
+            </p>
+          </div>
+        )}
       </div>
 
       {preview && (

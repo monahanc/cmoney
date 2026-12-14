@@ -47,18 +47,29 @@ const VALID_SORTS = new Set<NonNullable<TransactionQueryParams['sort']>>([
   'payee_asc',
 ]);
 
+const VALID_SCOPES = new Set<NonNullable<TransactionQueryParams['scope']>>([
+  'banking',
+  'investments',
+  'all',
+]);
+
 function parseTxSearch(search: string) {
   const sp = new URLSearchParams(search);
   const rawStatus = sp.get('status') as NonNullable<TransactionQueryParams['status']> | null;
+  const rawScope = sp.get('scope') as NonNullable<TransactionQueryParams['scope']> | null;
   const rawSort = sp.get('sort') as NonNullable<TransactionQueryParams['sort']> | null;
   const rawOffset = Number(sp.get('offset') ?? '0');
   const rawTx = Number(sp.get('tx') ?? '');
+  const accountId = sp.get('accountId') ?? '';
+  // Default to 'banking' when browsing generally, or 'all' when a specific accountId is filtered
+  const defaultScope: NonNullable<TransactionQueryParams['scope']> = accountId ? 'all' : 'banking';
   return {
     q: sp.get('q') ?? '',
-    accountId: sp.get('accountId') ?? '',
+    accountId,
     categoryId: sp.get('categoryId') ?? '',
     tagId: sp.get('tagId') ?? '',
     status: rawStatus && VALID_STATUSES.has(rawStatus) ? rawStatus : 'all',
+    scope: rawScope && VALID_SCOPES.has(rawScope) ? rawScope : defaultScope,
     startDate: sp.get('startDate') ?? '',
     endDate: sp.get('endDate') ?? '',
     sort: rawSort && VALID_SORTS.has(rawSort) ? rawSort : 'date_desc',
@@ -99,6 +110,7 @@ export function TransactionsPage({
   const [status, setStatus] = useState<NonNullable<TransactionQueryParams['status']>>(
     initial.status,
   );
+  const [scope, setScope] = useState<NonNullable<TransactionQueryParams['scope']>>(initial.scope);
   const [startDate, setStartDate] = useState(initial.startDate);
   const [endDate, setEndDate] = useState(initial.endDate);
   const [sort, setSort] = useState<NonNullable<TransactionQueryParams['sort']>>(initial.sort);
@@ -133,13 +145,14 @@ export function TransactionsPage({
         categoryId: categoryId || undefined,
         tagId: tagId || undefined,
         status: status !== 'all' ? status : undefined,
+        scope: scope !== 'banking' ? scope : undefined,
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         sort: sort !== 'date_desc' ? sort : undefined,
         offset: offset > 0 ? offset : undefined,
         tx: txIdOverride !== undefined ? (txIdOverride ?? undefined) : (editingTx?.id ?? undefined),
       }),
-    [debouncedQuery, accountId, categoryId, tagId, status, startDate, endDate, sort, offset, editingTx],
+    [debouncedQuery, accountId, categoryId, tagId, status, scope, startDate, endDate, sort, offset, editingTx],
   );
 
   // Sync incoming URL changes (browser Back / Forward or deep links)
@@ -153,6 +166,7 @@ export function TransactionsPage({
     setCategoryId(parsed.categoryId);
     setTagId(parsed.tagId);
     setStatus(parsed.status);
+    setScope(parsed.scope);
     setStartDate(parsed.startDate);
     setEndDate(parsed.endDate);
     setSort(parsed.sort);
@@ -250,6 +264,7 @@ export function TransactionsPage({
         startDate: startDate || undefined,
         endDate: endDate || undefined,
         status,
+        scope,
         sort,
         limit: PAGE_SIZE,
         offset,
@@ -262,7 +277,7 @@ export function TransactionsPage({
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, accountId, categoryId, tagId, startDate, endDate, status, sort, offset]);
+  }, [debouncedQuery, accountId, categoryId, tagId, startDate, endDate, status, scope, sort, offset]);
 
   useEffect(() => {
     loadTransactions();
@@ -380,14 +395,42 @@ export function TransactionsPage({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setAddModalOpen(true)}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 shadow-xs min-h-[44px]"
-        >
-          <Plus className="w-4 h-4" />
-          Add Transaction
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
+            {(
+              [
+                ['banking', 'Banking'],
+                ['investments', 'Investments'],
+                ['all', 'All'],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => {
+                  setScope(key);
+                  setOffset(0);
+                }}
+                className={`min-h-9 rounded-lg px-3 text-xs font-semibold transition ${
+                  scope === key
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setAddModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 shadow-xs min-h-[44px]"
+          >
+            <Plus className="w-4 h-4" />
+            Add Transaction
+          </button>
+        </div>
       </div>
 
       {/* Search + Filter Controls */}

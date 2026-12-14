@@ -81,6 +81,23 @@ export interface TransferPeerDto {
   amountCents: number;
 }
 
+export type InvestmentActivityType =
+  | 'buy'
+  | 'sell'
+  | 'dividend'
+  | 'qualified_dividend'
+  | 'reinvest'
+  | 'interest'
+  | 'foreign_tax'
+  | 'contribution_employee'
+  | 'contribution_employer'
+  | 'fee'
+  | 'deposit'
+  | 'withdrawal'
+  | 'transfer'
+  | 'tax_withholding'
+  | 'other';
+
 export interface TransactionDto {
   id: number;
   accountId: number;
@@ -103,6 +120,12 @@ export interface TransactionDto {
   notes: string | null;
   importBatchId: number | null;
   importSource: string | null;
+  activityType: InvestmentActivityType | null;
+  symbol: string | null;
+  quantity: number | null;
+  unitPrice: number | null;
+  feesCents: number | null;
+  settlementDate: string | null;
   tags: TagDto[];
 }
 
@@ -407,4 +430,68 @@ export interface HoldingsImportResult {
   totalHoldingsImported: number;
   totalValueCents: number;
   warnings: string[];
+}
+
+export interface TaxSummaryDividendItem {
+  accountName: string;
+  symbol: string;
+  qualifiedCents: number;
+  ordinaryCents: number;
+  foreignTaxCents: number;
+  totalCents: number;
+}
+
+export interface TaxSummarySaleItem {
+  id: number;
+  date: string;
+  settlementDate: string | null;
+  accountName: string;
+  symbol: string;
+  description: string;
+  quantity: number;
+  unitPrice: number | null;
+  feesCents: number;
+  proceedsCents: number;
+}
+
+export interface TaxYearSummaryDto {
+  year: number;
+  availableYears: number[];
+  taxableDividends: {
+    qualifiedCents: number;
+    ordinaryCents: number;
+    totalCents: number;
+    foreignTaxPaidCents: number;
+    byHolding: TaxSummaryDividendItem[];
+  };
+  taxableInterest: {
+    brokerageCents: number;
+    bankingCents: number;
+    totalCents: number;
+    byAccount: Array<{ accountName: string; amountCents: number }>;
+  };
+  taxableSales: {
+    count: number;
+    totalProceedsCents: number;
+    totalFeesCents: number;
+    items: TaxSummarySaleItem[];
+  };
+  retirement401k: {
+    employeeDeferralCents: number;
+    employerMatchCents: number;
+    dividendsCents: number;
+    feesCents: number;
+    byPlan: Array<{
+      accountName: string;
+      employeeDeferralCents: number;
+      employerMatchCents: number;
+      dividendsCents: number;
+      feesCents: number;
+    }>;
+  };
+  equityComp: {
+    taxWithholdingCents: number;
+    salesProceedsCents: number;
+    salesCount: number;
+  };
 }

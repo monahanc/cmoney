@@ -1,6 +1,12 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
-import type { AccountType, CategoryKind, TagDto, TransactionDto } from '../../../shared/types.js';
+import type {
+  AccountType,
+  CategoryKind,
+  InvestmentActivityType,
+  TagDto,
+  TransactionDto,
+} from '../../../shared/types.js';
 import { getDb, type DbInstance } from '../db/database.js';
 import { linkTransferPair, unlinkTransferPair } from '../services/transfers.js';
 
@@ -71,6 +77,12 @@ interface TxQueryRow {
   notes: string | null;
   import_batch_id: number | null;
   import_source: string | null;
+  activity_type: InvestmentActivityType | null;
+  symbol: string | null;
+  quantity: number | null;
+  unit_price: number | null;
+  fees_cents: number | null;
+  settlement_date: string | null;
 }
 
 function hydrateTransactions(db: DbInstance, rows: TxQueryRow[]): TransactionDto[] {
@@ -126,6 +138,12 @@ function hydrateTransactions(db: DbInstance, rows: TxQueryRow[]): TransactionDto
     notes: r.notes,
     importBatchId: r.import_batch_id,
     importSource: r.import_source,
+    activityType: r.activity_type ?? null,
+    symbol: r.symbol ?? null,
+    quantity: r.quantity ?? null,
+    unitPrice: r.unit_price ?? null,
+    feesCents: r.fees_cents ?? null,
+    settlementDate: r.settlement_date ?? null,
     tags: tagsByTx.get(r.id) ?? [],
   }));
 }
@@ -169,6 +187,7 @@ transactionsRouter.get('/', (c) => {
   const startDate = c.req.query('startDate');
   const endDate = c.req.query('endDate');
   const status = c.req.query('status') ?? 'all';
+  const scope = c.req.query('scope') ?? 'all'; // all | banking | investments
   const sort = c.req.query('sort') ?? 'date_desc';
   const limit = Math.min(200, Math.max(1, Number(c.req.query('limit') ?? 75) || 75));
   const offset = Math.max(0, Number(c.req.query('offset') ?? 0) || 0);
@@ -178,8 +197,14 @@ transactionsRouter.get('/', (c) => {
 
   if (q) {
     const like = `%${q}%`;
-    conditions.push(`(t.payee LIKE ? OR t.original_payee LIKE ? OR COALESCE(t.notes, '') LIKE ? OR a.name LIKE ? OR COALESCE(c.full_name, '') LIKE ?)`);
-    params.push(like, like, like, like, like);
+    conditions.push(`(t.payee LIKE ? OR t.original_payee LIKE ? OR COALESCE(t.notes, '') LIKE ? OR a.name LIKE ? OR COALESCE(c.full_name, '') LIKE ? OR COALESCE(t.symbol, '') LIKE ?)`);
+    params.push(like, like, like, like, like, like);
+  }
+
+  if (scope === 'banking') {
+    conditions.push(`a.account_type != 'investment'`);
+  } else if (scope === 'investments') {
+    conditions.push(`a.account_type = 'investment'`);
   }
 
   if (accountId && Number.isInteger(Number(accountId))) {

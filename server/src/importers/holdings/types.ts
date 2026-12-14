@@ -196,7 +196,7 @@ export function inferAssetClass(
 }
 
 export function extractAccountMask(text: string): string | null {
-  const m = /(?:\.{2,}|x{2,}|-\s*)(\d{3,4})\b/i.exec(text.trim());
+  const m = /(?:\.{2,}|x{2,}|-\s*)(\d{3,4})(?=\D|$)/i.exec(text.trim());
   if (m) return m[1];
   const digits = /\b(\d{4,5})$/.exec(text.trim());
   return digits ? digits[1].slice(-4) : null;

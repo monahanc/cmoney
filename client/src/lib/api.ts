@@ -16,6 +16,7 @@ import type {
   RuleMatchField,
   RuleMatchType,
   TagDto,
+  TaxYearSummaryDto,
   TransactionDto,
   TransactionsPageDto,
 } from '@shared/types';
@@ -54,6 +55,7 @@ export interface TransactionQuery {
   startDate?: string;
   endDate?: string;
   status?: 'all' | 'unreviewed' | 'reviewed' | 'uncategorized' | 'excluded' | 'transfers' | 'spending' | 'income';
+  scope?: 'all' | 'banking' | 'investments';
   sort?: 'date_desc' | 'date_asc' | 'amount_asc' | 'amount_desc' | 'payee_asc';
   limit?: number;
   offset?: number;
@@ -106,6 +108,7 @@ export const api = {
     if (query.startDate) qs.set('startDate', query.startDate);
     if (query.endDate) qs.set('endDate', query.endDate);
     if (query.status && query.status !== 'all') qs.set('status', query.status);
+    if (query.scope && query.scope !== 'all') qs.set('scope', query.scope);
     if (query.sort) qs.set('sort', query.sort);
     if (query.limit !== undefined) qs.set('limit', String(query.limit));
     if (query.offset !== undefined) qs.set('offset', String(query.offset));
@@ -389,6 +392,11 @@ export const api = {
   // Investments
   getInvestmentsOverview() {
     return request<InvestmentsOverviewDto>('/api/investments/overview');
+  },
+
+  getTaxSummary(year?: number) {
+    const suffix = year ? `?year=${year}` : '';
+    return request<TaxYearSummaryDto>(`/api/investments/tax-summary${suffix}`);
   },
 
   listHoldingsImporters() {

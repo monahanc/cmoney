@@ -6,17 +6,21 @@ import type {
   HoldingsImportPreview,
   HoldingsImportResult,
   InvestmentAccountSummaryDto,
+  InvestmentActivityType,
   InvestmentHoldingDto,
   InvestmentSnapshotDto,
   InvestmentsOverviewDto,
   PortfolioHistoryPoint,
+  TaxSummaryDividendItem,
+  TaxSummarySaleItem,
+  TaxYearSummaryDto,
 } from '../../../shared/types.js';
 import type { DbInstance } from '../db/database.js';
 import {
   detectHoldingsImporter,
   getHoldingsImporter,
 } from '../importers/holdings/registry.js';
-import type { HoldingsImporter, ParsedAccountSnapshot } from '../importers/holdings/types.js';
+import { inferAssetClass, type HoldingsImporter, type ParsedAccountSnapshot } from '../importers/holdings/types.js';
 
 const ASSET_CLASS_META: Record<AssetClass, { label: string; color: string }> = {
   equity: { label: 'Individual Equities', color: '#2563eb' },
@@ -444,6 +448,134 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
       vestedQty: h.vested_qty,
       unvestedQty: h.unvested_qty,
     }));
+
+    // Roll forward any unified ledger transactions dated AFTER each account's checkpoint snapshot
+    const postTxStmt = db.prepare(`
+      SELECT id, date, activity_type, symbol, payee, quantity, unit_price, amount_cents
+      FROM transactions
+      WHERE account_id = ? AND date > ?
+      ORDER BY date ASC, id ASC
+    `);
+
+    let syntheticId = -1;
+    for (const acc of accounts) {
+      const postTxs = postTxStmt.all(acc.accountId, acc.asOfDate) as Array<{
+        id: number;
+        date: string;
+        activity_type: InvestmentActivityType | null;
+        symbol: string | null;
+        payee: string;
+        quantity: number | null;
+        unit_price: number | null;
+        amount_cents: number;
+      }>;
+      if (postTxs.length === 0) continue;
+
+      const accHoldings = holdings.filter((h) => h.accountId === acc.accountId);
+      const is401k = acc.accountName.toLowerCase().includes('401');
+
+      for (const tx of postTxs) {
+        if (tx.symbol && tx.quantity && tx.quantity !== 0) {
+          const symLower = tx.symbol.toLowerCase();
+          const target = accHoldings.find(
+            (h) =>
+              h.symbol.toLowerCase() === symLower ||
+              h.description.toLowerCase() === symLower,
+          );
+          if (target) {
+            const nextQty = Math.round((target.quantity + tx.quantity) * 10000) / 10000;
+            const nextPrice = tx.unit_price ?? target.unitPrice;
+            target.quantity = nextQty;
+            target.unitPrice = nextPrice;
+            if (nextPrice !== null) {
+              target.marketValueCents = Math.round(nextQty * nextPrice * 100);
+            }
+            if (
+              target.costBasisCents !== null &&
+              tx.quantity > 0 &&
+              tx.amount_cents !== 0 &&
+              (tx.activity_type === 'buy' ||
+                tx.activity_type === 'reinvest' ||
+                tx.activity_type === 'contribution_employee' ||
+                tx.activity_type === 'contribution_employer')
+            ) {
+              target.costBasisCents += Math.abs(tx.amount_cents);
+            }
+            if (target.costBasisCents !== null) {
+              target.gainLossCents = target.marketValueCents - target.costBasisCents;
+            }
+          } else if (tx.quantity > 0) {
+            const unitPrice =
+              tx.unit_price ??
+              (tx.amount_cents !== 0 ? Math.abs(tx.amount_cents) / 100 / tx.quantity : null);
+            const mktVal =
+              unitPrice !== null
+                ? Math.round(tx.quantity * unitPrice * 100)
+                : Math.abs(tx.amount_cents);
+            const created: InvestmentHoldingDto = {
+              id: syntheticId--,
+              snapshotId: acc.snapshotId,
+              accountId: acc.accountId,
+              accountName: acc.accountName,
+              institution: acc.institution,
+              asOfDate: tx.date,
+              symbol: tx.symbol,
+              description: tx.payee,
+              assetClass: inferAssetClass(tx.symbol, tx.payee),
+              quantity: tx.quantity,
+              unitPrice,
+              marketValueCents: mktVal,
+              costBasisCents: Math.abs(tx.amount_cents) || mktVal,
+              gainLossCents: 0,
+              dayChangeCents: null,
+              lotType: 'position',
+              acquiredDate: tx.date,
+              grantNumber: null,
+              grantedQty: null,
+              vestedQty: null,
+              unvestedQty: null,
+            };
+            holdings.push(created);
+            accHoldings.push(created);
+          }
+        }
+
+        // Update cash sweep position for cash-settled brokerage accounts (skip 401k auto-invested rows)
+        if (!is401k && tx.amount_cents !== 0) {
+          const cashPos = accHoldings.find((h) => h.symbol === 'CASH' || h.assetClass === 'cash');
+          if (cashPos && (!tx.symbol || tx.symbol.toUpperCase() !== cashPos.symbol.toUpperCase())) {
+            cashPos.marketValueCents += tx.amount_cents;
+            cashPos.quantity = cashPos.marketValueCents / 100;
+            if (cashPos.costBasisCents !== null) {
+              cashPos.costBasisCents = cashPos.marketValueCents;
+            }
+          }
+        }
+
+        if (tx.date > acc.asOfDate) {
+          acc.asOfDate = tx.date;
+        }
+      }
+
+      // Drop fully liquidated zero-share positions and refresh account totals
+      const activeAccHoldings = holdings.filter(
+        (h) => h.accountId === acc.accountId && (Math.abs(h.quantity) > 0.0001 || Math.abs(h.marketValueCents) > 0),
+      );
+      acc.totalValueCents = activeAccHoldings.reduce((s, h) => s + h.marketValueCents, 0);
+      acc.holdingsCount = activeAccHoldings.length;
+    }
+
+    holdings = holdings.filter(
+      (h) => Math.abs(h.quantity) > 0.0001 || Math.abs(h.marketValueCents) > 0,
+    );
+  }
+
+  const rolledTotalValueCents = accounts.reduce((s, a) => s + a.totalValueCents, 0);
+  for (const acc of accounts) {
+    acc.weightPercent =
+      rolledTotalValueCents > 0
+        ? Math.round((acc.totalValueCents / rolledTotalValueCents) * 10000) / 100
+        : 0;
   }
 
   // Compute portfolio-level gain/loss & day change over covered holdings
@@ -475,6 +607,7 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
     cur.count += 1;
     allocMap.set(h.assetClass, cur);
   }
+  const effectiveTotalValueCents = rolledTotalValueCents || totalValueCents;
   const allocation: AssetAllocationItem[] = Array.from(allocMap.entries())
     .map(([assetClass, stats]) => ({
       assetClass,
@@ -482,7 +615,9 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
       color: ASSET_CLASS_META[assetClass].color,
       valueCents: stats.valueCents,
       percent:
-        totalValueCents > 0 ? Math.round((stats.valueCents / totalValueCents) * 10000) / 100 : 0,
+        effectiveTotalValueCents > 0
+          ? Math.round((stats.valueCents / effectiveTotalValueCents) * 10000) / 100
+          : 0,
       holdingsCount: stats.count,
     }))
     .sort((a, b) => b.valueCents - a.valueCents);
@@ -611,8 +746,8 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
             : null,
         dayChangeCents: p.hasDayChange ? p.dayChangeCents : null,
         weightPercent:
-          totalValueCents > 0
-            ? Math.round((p.marketValueCents / totalValueCents) * 10000) / 100
+          effectiveTotalValueCents > 0
+            ? Math.round((p.marketValueCents / effectiveTotalValueCents) * 10000) / 100
             : 0,
         accountCount: p.accountMap.size,
         accounts: Array.from(p.accountMap.values())
@@ -673,7 +808,7 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
 
   return {
     totals: {
-      totalValueCents,
+      totalValueCents: effectiveTotalValueCents,
       totalCostBasisCents: hasCostBasis ? costBasisSum : null,
       costBasisCoverageCents,
       totalGainLossCents: hasCostBasis ? gainLossSum : null,
@@ -691,5 +826,235 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
     positions,
     holdings,
     history,
+  };
+}
+
+function isRetirementAccount(accountName: string): boolean {
+  const lower = accountName.toLowerCase();
+  return lower.includes('401(k)') || lower.includes('401k') || /\bira\b/.test(lower) || lower.includes('roth');
+}
+
+export function getTaxYearSummary(db: DbInstance, requestedYear?: number): TaxYearSummaryDto {
+  const yearRows = db
+    .prepare(
+      `SELECT DISTINCT CAST(substr(date, 1, 4) AS INTEGER) AS yr
+       FROM transactions
+       WHERE activity_type IS NOT NULL
+          OR category_id IN (SELECT id FROM categories WHERE full_name LIKE '%Interest Earned%')
+       ORDER BY yr DESC`,
+    )
+    .all() as Array<{ yr: number }>;
+
+  const availableYears = yearRows.map((r) => r.yr).filter((y) => y >= 2000);
+  const year = requestedYear ?? availableYears[0] ?? new Date().getUTCFullYear();
+  const yearPrefix = `${year}-`;
+
+  const rows = db
+    .prepare(
+      `SELECT
+         t.id, t.date, t.settlement_date, t.payee, t.notes, t.amount_cents,
+         t.activity_type, t.symbol, t.quantity, t.unit_price, t.fees_cents,
+         a.name AS account_name, a.account_type, a.institution,
+         c.full_name AS category_full_name
+       FROM transactions t
+       JOIN accounts a ON a.id = t.account_id
+       LEFT JOIN categories c ON c.id = t.category_id
+       WHERE t.date LIKE ?
+         AND (t.activity_type IS NOT NULL OR c.full_name LIKE '%Interest Earned%')
+       ORDER BY t.date DESC, t.id DESC`,
+    )
+    .all(`${yearPrefix}%`) as Array<{
+    id: number;
+    date: string;
+    settlement_date: string | null;
+    payee: string;
+    notes: string | null;
+    amount_cents: number;
+    activity_type: InvestmentActivityType | null;
+    symbol: string | null;
+    quantity: number | null;
+    unit_price: number | null;
+    fees_cents: number | null;
+    account_name: string;
+    account_type: string;
+    institution: string | null;
+    category_full_name: string | null;
+  }>;
+
+  let qualifiedCents = 0;
+  let ordinaryCents = 0;
+  let foreignTaxPaidCents = 0;
+  const divMap = new Map<string, TaxSummaryDividendItem>();
+
+  let brokerageInterestCents = 0;
+  let bankingInterestCents = 0;
+  const interestByAccount = new Map<string, number>();
+
+  const sales: TaxSummarySaleItem[] = [];
+  let totalSalesProceedsCents = 0;
+  let totalSalesFeesCents = 0;
+
+  let employeeDeferralCents = 0;
+  let employerMatchCents = 0;
+  let retirementDividendsCents = 0;
+  let retirementFeesCents = 0;
+  const planMap = new Map<
+    string,
+    {
+      accountName: string;
+      employeeDeferralCents: number;
+      employerMatchCents: number;
+      dividendsCents: number;
+      feesCents: number;
+    }
+  >();
+
+  let equityCompTaxWithholdingCents = 0;
+  let equityCompSalesProceedsCents = 0;
+  let equityCompSalesCount = 0;
+
+  for (const r of rows) {
+    const isRetirement = isRetirementAccount(r.account_name);
+    const isStockPlan = (r.institution ?? '').toLowerCase() === 'stock plan';
+
+    if (isRetirement) {
+      let plan = planMap.get(r.account_name);
+      if (!plan) {
+        plan = {
+          accountName: r.account_name,
+          employeeDeferralCents: 0,
+          employerMatchCents: 0,
+          dividendsCents: 0,
+          feesCents: 0,
+        };
+        planMap.set(r.account_name, plan);
+      }
+      if (r.activity_type === 'contribution_employee') {
+        employeeDeferralCents += Math.abs(r.amount_cents);
+        plan.employeeDeferralCents += Math.abs(r.amount_cents);
+      } else if (r.activity_type === 'contribution_employer') {
+        employerMatchCents += Math.abs(r.amount_cents);
+        plan.employerMatchCents += Math.abs(r.amount_cents);
+      } else if (r.activity_type === 'dividend' || r.activity_type === 'qualified_dividend') {
+        retirementDividendsCents += Math.abs(r.amount_cents);
+        plan.dividendsCents += Math.abs(r.amount_cents);
+      } else if (r.activity_type === 'fee') {
+        const feeVal = Math.abs(r.fees_cents ?? r.amount_cents);
+        retirementFeesCents += feeVal;
+        plan.feesCents += feeVal;
+      }
+      continue;
+    }
+
+    // Taxable accounts (brokerage + bank interest)
+    if (
+      r.activity_type === 'qualified_dividend' ||
+      r.activity_type === 'dividend' ||
+      r.activity_type === 'foreign_tax'
+    ) {
+      const sym = r.symbol || 'OTHER';
+      const key = `${r.account_name}|${sym}`;
+      let item = divMap.get(key);
+      if (!item) {
+        item = {
+          accountName: r.account_name,
+          symbol: sym,
+          qualifiedCents: 0,
+          ordinaryCents: 0,
+          foreignTaxCents: 0,
+          totalCents: 0,
+        };
+        divMap.set(key, item);
+      }
+      if (r.activity_type === 'qualified_dividend') {
+        qualifiedCents += r.amount_cents;
+        item.qualifiedCents += r.amount_cents;
+        item.totalCents += r.amount_cents;
+      } else if (r.activity_type === 'dividend') {
+        ordinaryCents += r.amount_cents;
+        item.ordinaryCents += r.amount_cents;
+        item.totalCents += r.amount_cents;
+      } else if (r.activity_type === 'foreign_tax') {
+        const taxAbs = Math.abs(r.amount_cents);
+        foreignTaxPaidCents += taxAbs;
+        item.foreignTaxCents += taxAbs;
+      }
+    } else if (r.activity_type === 'interest') {
+      brokerageInterestCents += r.amount_cents;
+      interestByAccount.set(
+        r.account_name,
+        (interestByAccount.get(r.account_name) ?? 0) + r.amount_cents,
+      );
+    } else if (r.activity_type === null && r.category_full_name?.includes('Interest Earned')) {
+      bankingInterestCents += r.amount_cents;
+      interestByAccount.set(
+        r.account_name,
+        (interestByAccount.get(r.account_name) ?? 0) + r.amount_cents,
+      );
+    } else if (r.activity_type === 'sell') {
+      // Skip $1 money market redemptions (SWVXX) from 1099-B equity sales list
+      const isMoneyMarket = r.symbol?.endsWith('XX') && r.symbol.length === 5;
+      if (!isMoneyMarket) {
+        const fees = Math.abs(r.fees_cents ?? 0);
+        sales.push({
+          id: r.id,
+          date: r.date,
+          settlementDate: r.settlement_date,
+          accountName: r.account_name,
+          symbol: r.symbol ?? '—',
+          description: r.notes || r.payee,
+          quantity: Math.abs(r.quantity ?? 0),
+          unitPrice: r.unit_price,
+          feesCents: fees,
+          proceedsCents: r.amount_cents,
+        });
+        totalSalesProceedsCents += r.amount_cents;
+        totalSalesFeesCents += fees;
+        if (isStockPlan) {
+          equityCompSalesProceedsCents += r.amount_cents;
+          equityCompSalesCount += 1;
+        }
+      }
+    } else if (r.activity_type === 'tax_withholding') {
+      equityCompTaxWithholdingCents += Math.abs(r.amount_cents);
+    }
+  }
+
+  return {
+    year,
+    availableYears: availableYears.length > 0 ? availableYears : [year],
+    taxableDividends: {
+      qualifiedCents,
+      ordinaryCents,
+      totalCents: qualifiedCents + ordinaryCents,
+      foreignTaxPaidCents,
+      byHolding: Array.from(divMap.values()).sort((a, b) => b.totalCents - a.totalCents),
+    },
+    taxableInterest: {
+      brokerageCents: brokerageInterestCents,
+      bankingCents: bankingInterestCents,
+      totalCents: brokerageInterestCents + bankingInterestCents,
+      byAccount: Array.from(interestByAccount.entries())
+        .map(([accountName, amountCents]) => ({ accountName, amountCents }))
+        .sort((a, b) => b.amountCents - a.amountCents),
+    },
+    taxableSales: {
+      count: sales.length,
+      totalProceedsCents: totalSalesProceedsCents,
+      totalFeesCents: totalSalesFeesCents,
+      items: sales,
+    },
+    retirement401k: {
+      employeeDeferralCents,
+      employerMatchCents,
+      dividendsCents: retirementDividendsCents,
+      feesCents: retirementFeesCents,
+      byPlan: Array.from(planMap.values()),
+    },
+    equityComp: {
+      taxWithholdingCents: equityCompTaxWithholdingCents,
+      salesProceedsCents: equityCompSalesProceedsCents,
+      salesCount: equityCompSalesCount,
+    },
   };
 }

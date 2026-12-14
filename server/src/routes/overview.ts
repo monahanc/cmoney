@@ -32,12 +32,13 @@ overviewRouter.get('/', (c) => {
   const totalsRow = db
     .prepare(
       `SELECT
-         COALESCE(SUM(CASE WHEN t.is_excluded = 0 AND t.is_transfer = 0 AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0) AS income_cents,
-         COALESCE(SUM(CASE WHEN t.is_excluded = 0 AND t.is_transfer = 0 AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END), 0) AS expense_cents,
-         COUNT(*) AS transaction_count,
-         COALESCE(SUM(CASE WHEN t.is_reviewed = 0 THEN 1 ELSE 0 END), 0) AS unreviewed_count,
-         COALESCE(SUM(CASE WHEN t.is_excluded = 0 AND t.is_transfer = 0 AND (t.category_id IS NULL OR c.full_name = 'Uncategorized') THEN 1 ELSE 0 END), 0) AS uncategorized_count
+         COALESCE(SUM(CASE WHEN a.account_type != 'investment' AND t.is_excluded = 0 AND t.is_transfer = 0 AND t.amount_cents > 0 THEN t.amount_cents ELSE 0 END), 0) AS income_cents,
+         COALESCE(SUM(CASE WHEN a.account_type != 'investment' AND t.is_excluded = 0 AND t.is_transfer = 0 AND t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END), 0) AS expense_cents,
+         COALESCE(SUM(CASE WHEN a.account_type != 'investment' THEN 1 ELSE 0 END), 0) AS transaction_count,
+         COALESCE(SUM(CASE WHEN a.account_type != 'investment' AND t.is_reviewed = 0 THEN 1 ELSE 0 END), 0) AS unreviewed_count,
+         COALESCE(SUM(CASE WHEN a.account_type != 'investment' AND t.is_excluded = 0 AND t.is_transfer = 0 AND (t.category_id IS NULL OR c.full_name = 'Uncategorized') THEN 1 ELSE 0 END), 0) AS uncategorized_count
        FROM transactions t
+       JOIN accounts a ON a.id = t.account_id
        LEFT JOIN categories c ON c.id = t.category_id
        WHERE t.date >= ? AND t.date <= ?`,
     )

@@ -17,6 +17,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "import:simplifi": "tsx server/src/cli/import-simplifi.ts",
+    "import:tx": "tsx server/src/cli/import-transactions.ts",
     "import:holdings": "tsx server/src/cli/import-holdings.ts"
   },
   "dependencies": {

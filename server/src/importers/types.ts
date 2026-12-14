@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type { AccountType, CategoryKind } from '../../../shared/types.js';
+import type { AccountType, CategoryKind, InvestmentActivityType } from '../../../shared/types.js';
 
 export interface ParsedTransaction {
   rowNumber: number;
@@ -18,10 +18,17 @@ export interface ParsedTransaction {
   isTransfer: boolean;
   notes: string | null;
   dedupHash: string;
+  activityType?: InvestmentActivityType | null;
+  symbol?: string | null;
+  quantity?: number | null;
+  unitPrice?: number | null;
+  feesCents?: number | null;
+  settlementDate?: string | null;
 }
 
 export interface ParseOptions {
   knownAccountNames?: string[];
+  filename?: string;
 }
 
 export interface ParseResult {

@@ -6,6 +6,7 @@ import {
   commitHoldingsImport,
   deleteInvestmentSnapshot,
   getInvestmentsOverview,
+  getTaxYearSummary,
   listInvestmentSnapshots,
   previewHoldingsImport,
 } from '../services/investments-service.js';
@@ -25,6 +26,13 @@ export const investmentsRouter = new Hono();
 investmentsRouter.get('/overview', (c) => {
   const db = getDb();
   return c.json(getInvestmentsOverview(db));
+});
+
+investmentsRouter.get('/tax-summary', (c) => {
+  const db = getDb();
+  const rawYear = c.req.query('year');
+  const year = rawYear && /^\d{4}$/.test(rawYear) ? Number(rawYear) : undefined;
+  return c.json(getTaxYearSummary(db, year));
 });
 
 investmentsRouter.get('/importers', (c) => {

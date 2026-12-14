@@ -197,6 +197,30 @@ export function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_inv_holdings_symbol ON investment_holdings(symbol);
   `);
 
+  // Safe additive migrations for unified banking + investment transactions ledger
+  const existingTxCols = new Set(
+    (db.prepare(`PRAGMA table_info(transactions)`).all() as Array<{ name: string }>).map(
+      (c) => c.name,
+    ),
+  );
+  const txMigrations: Array<[string, string]> = [
+    ['activity_type', 'TEXT'],
+    ['symbol', 'TEXT'],
+    ['quantity', 'REAL'],
+    ['unit_price', 'REAL'],
+    ['fees_cents', 'INTEGER'],
+    ['settlement_date', 'TEXT'],
+  ];
+  for (const [col, colType] of txMigrations) {
+    if (!existingTxCols.has(col)) {
+      db.exec(`ALTER TABLE transactions ADD COLUMN ${col} ${colType}`);
+    }
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_transactions_activity ON transactions(activity_type, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_transactions_symbol ON transactions(symbol);
+  `);
+
   // Seed core system categories if absent
   const upsertSystemCat = db.prepare(`
     INSERT OR IGNORE INTO categories (name, parent_id, full_name, kind, color)
@@ -213,6 +237,10 @@ export function initializeSchema(db: Database.Database): void {
     db.prepare(`
       INSERT OR IGNORE INTO categories (name, parent_id, full_name, kind, color)
       VALUES ('Credit Card Payment', ?, 'Transfer:Credit Card Payment', 'transfer', '#64748b')
+    `).run(transferRow.id);
+    db.prepare(`
+      INSERT OR IGNORE INTO categories (name, parent_id, full_name, kind, color)
+      VALUES ('Investment Transfer', ?, 'Transfer:Investment Transfer', 'transfer', '#64748b')
     `).run(transferRow.id);
   }
 }
