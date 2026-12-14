@@ -419,10 +419,7 @@ export function TransactionDrawer({
           {/* Quick Create Rule Button */}
           <button
             type="button"
-            onClick={() => {
-              onClose();
-              onCreateRuleFromTx(transaction);
-            }}
+            onClick={() => onCreateRuleFromTx(transaction)}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-blue-200 bg-blue-50/70 text-blue-700 text-sm font-medium hover:bg-blue-100/70 min-h-[44px]"
           >
             <Sparkles className="w-4 h-4" />

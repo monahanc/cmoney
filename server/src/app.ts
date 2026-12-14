@@ -39,6 +39,9 @@ export function createApp(): Hono {
     const relDist = path.relative(process.cwd(), clientDistDir).replace(/\\/g, '/');
     app.use('/*', serveStatic({ root: `./${relDist}` }));
     app.get('*', (c) => {
+      if (c.req.path.startsWith('/api/')) {
+        return c.json({ error: 'Not Found' }, 404);
+      }
       const indexHtml = fs.readFileSync(path.join(clientDistDir, 'index.html'), 'utf8');
       return c.html(indexHtml);
     });

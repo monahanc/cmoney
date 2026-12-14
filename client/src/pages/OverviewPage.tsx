@@ -26,10 +26,23 @@ import {
 import { formatCents, formatMonthLabel } from '@shared/format';
 import type { AccountType, OverviewData } from '@shared/types';
 import { api, type TransactionQuery } from '../lib/api';
+import { buildUrl, navigate } from '../lib/router';
 
 type PeriodPreset = 'month' | '3m' | '6m' | 'ytd' | '12m' | 'all';
 
+const VALID_PRESETS = new Set<PeriodPreset>(['month', '3m', '6m', 'ytd', '12m', 'all']);
+
+function parseOverviewSearch(search: string): { preset: PeriodPreset; month: string | null } {
+  const sp = new URLSearchParams(search);
+  const rawPreset = sp.get('preset') as PeriodPreset | null;
+  const preset = rawPreset && VALID_PRESETS.has(rawPreset) ? rawPreset : 'month';
+  const rawMonth = sp.get('month');
+  const month = rawMonth && /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : null;
+  return { preset, month };
+}
+
 interface OverviewPageProps {
+  search: string;
   refreshKey: number;
   onJumpToTransactions: (filter: Partial<TransactionQuery>) => void;
   onNavigateAccounts: () => void;
@@ -76,16 +89,49 @@ function accountIcon(type: AccountType) {
 }
 
 export function OverviewPage({
+  search,
   refreshKey,
   onJumpToTransactions,
   onNavigateAccounts,
 }: OverviewPageProps) {
-  const [preset, setPreset] = useState<PeriodPreset>('month');
-  const [activeMonth, setActiveMonth] = useState<string | null>(null);
+  const initial = parseOverviewSearch(search);
+  const [preset, setPresetState] = useState<PeriodPreset>(initial.preset);
+  const [activeMonth, setActiveMonthState] = useState<string | null>(initial.month);
   const [data, setData] = useState<OverviewData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [expandedCat, setExpandedCat] = useState<string | null>(null);
+
+  // Sync state when navigating via browser Back / Forward
+  useEffect(() => {
+    const parsed = parseOverviewSearch(search);
+    setPresetState(parsed.preset);
+    if (parsed.month !== null) {
+      setActiveMonthState(parsed.month);
+    }
+  }, [search]);
+
+  const setPreset = (next: PeriodPreset) => {
+    setPresetState(next);
+    navigate(
+      buildUrl('overview', {
+        preset: next === 'month' ? undefined : next,
+        month: activeMonth ?? undefined,
+      }),
+      { replace: true },
+    );
+  };
+
+  const setActiveMonth = (next: string) => {
+    setActiveMonthState(next);
+    navigate(
+      buildUrl('overview', {
+        preset: preset === 'month' ? undefined : preset,
+        month: next,
+      }),
+      { replace: true },
+    );
+  };
 
   const computeRange = useCallback(
     (p: PeriodPreset, anchorYm: string | null, minDate?: string | null, maxDate?: string | null) => {
@@ -125,7 +171,7 @@ export function OverviewPage({
         if (cancelled) return;
         setData(res);
         if (!activeMonth) {
-          setActiveMonth(res.period.endDate.slice(0, 7));
+          setActiveMonthState(res.period.endDate.slice(0, 7));
         }
       })
       .catch((err) => {

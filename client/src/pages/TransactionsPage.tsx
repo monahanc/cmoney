@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
@@ -15,17 +15,56 @@ import {
 import { formatCents, formatIsoDateShort } from '@shared/format';
 import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
 import { api, type TransactionQueryParams } from '../lib/api';
+import { buildUrl, navigate } from '../lib/router';
 import { AddTransactionModal } from '../components/AddTransactionModal';
 import { TransactionDrawer } from '../components/TransactionDrawer';
 
 interface TransactionsPageProps {
+  search: string;
   accounts: AccountDto[];
   categories: CategoryDto[];
   tags: TagDto[];
-  initialFilters?: TransactionQueryParams | null;
-  onClearInitialFilters?: () => void;
   onCreateRuleFromTx: (tx: TransactionDto) => void;
   onDataChanged: () => void;
+}
+
+const VALID_STATUSES = new Set<NonNullable<TransactionQueryParams['status']>>([
+  'all',
+  'unreviewed',
+  'reviewed',
+  'uncategorized',
+  'spending',
+  'income',
+  'transfers',
+  'excluded',
+]);
+
+const VALID_SORTS = new Set<NonNullable<TransactionQueryParams['sort']>>([
+  'date_desc',
+  'date_asc',
+  'amount_asc',
+  'amount_desc',
+  'payee_asc',
+]);
+
+function parseTxSearch(search: string) {
+  const sp = new URLSearchParams(search);
+  const rawStatus = sp.get('status') as NonNullable<TransactionQueryParams['status']> | null;
+  const rawSort = sp.get('sort') as NonNullable<TransactionQueryParams['sort']> | null;
+  const rawOffset = Number(sp.get('offset') ?? '0');
+  const rawTx = Number(sp.get('tx') ?? '');
+  return {
+    q: sp.get('q') ?? '',
+    accountId: sp.get('accountId') ?? '',
+    categoryId: sp.get('categoryId') ?? '',
+    tagId: sp.get('tagId') ?? '',
+    status: rawStatus && VALID_STATUSES.has(rawStatus) ? rawStatus : 'all',
+    startDate: sp.get('startDate') ?? '',
+    endDate: sp.get('endDate') ?? '',
+    sort: rawSort && VALID_SORTS.has(rawSort) ? rawSort : 'date_desc',
+    offset: Number.isFinite(rawOffset) && rawOffset > 0 ? Math.floor(rawOffset) : 0,
+    txId: Number.isInteger(rawTx) && rawTx > 0 ? rawTx : null,
+  };
 }
 
 const STATUS_PILLS: Array<{
@@ -44,41 +83,28 @@ const STATUS_PILLS: Array<{
 const PAGE_SIZE = 75;
 
 export function TransactionsPage({
+  search,
   accounts,
   categories,
   tags,
-  initialFilters,
-  onClearInitialFilters,
   onCreateRuleFromTx,
   onDataChanged,
 }: TransactionsPageProps) {
-  const [searchInput, setSearchInput] = useState(initialFilters?.q ?? '');
-  const [debouncedQuery, setDebouncedQuery] = useState(initialFilters?.q ?? '');
-  const [accountId, setAccountId] = useState<string>(
-    initialFilters?.accountId ? String(initialFilters.accountId) : '',
-  );
-  const [categoryId, setCategoryId] = useState<string>(
-    initialFilters?.categoryId ? String(initialFilters.categoryId) : '',
-  );
-  const [tagId, setTagId] = useState<string>(
-    initialFilters?.tagId ? String(initialFilters.tagId) : '',
-  );
+  const initial = parseTxSearch(search);
+  const [searchInput, setSearchInput] = useState(initial.q);
+  const [debouncedQuery, setDebouncedQuery] = useState(initial.q);
+  const [accountId, setAccountId] = useState<string>(initial.accountId);
+  const [categoryId, setCategoryId] = useState<string>(initial.categoryId);
+  const [tagId, setTagId] = useState<string>(initial.tagId);
   const [status, setStatus] = useState<NonNullable<TransactionQueryParams['status']>>(
-    initialFilters?.status ?? 'all',
+    initial.status,
   );
-  const [startDate, setStartDate] = useState(initialFilters?.startDate ?? '');
-  const [endDate, setEndDate] = useState(initialFilters?.endDate ?? '');
-  const [sort, setSort] = useState<NonNullable<TransactionQueryParams['sort']>>(
-    initialFilters?.sort ?? 'date_desc',
-  );
-  const [offset, setOffset] = useState(0);
+  const [startDate, setStartDate] = useState(initial.startDate);
+  const [endDate, setEndDate] = useState(initial.endDate);
+  const [sort, setSort] = useState<NonNullable<TransactionQueryParams['sort']>>(initial.sort);
+  const [offset, setOffset] = useState(initial.offset);
   const [showFilters, setShowFilters] = useState(
-    Boolean(
-      initialFilters?.accountId ||
-        initialFilters?.categoryId ||
-        initialFilters?.startDate ||
-        initialFilters?.endDate,
-    ),
+    Boolean(initial.accountId || initial.categoryId || initial.tagId || initial.startDate || initial.endDate),
   );
 
   const [transactions, setTransactions] = useState<TransactionDto[]>([]);
@@ -93,35 +119,121 @@ export function TransactionsPage({
   const [bulkBusy, setBulkBusy] = useState(false);
 
   const [editingTx, setEditingTx] = useState<TransactionDto | null>(null);
+  const [pendingTxId, setPendingTxId] = useState<number | null>(initial.txId);
   const [addModalOpen, setAddModalOpen] = useState(false);
 
-  // Sync incoming drill-down filters from Overview
+  const lastSyncedSearchRef = useRef<string>(search);
+  const isFirstRenderRef = useRef(true);
+
+  const buildCurrentUrl = useCallback(
+    (txIdOverride?: number | null) =>
+      buildUrl('transactions', {
+        q: debouncedQuery || undefined,
+        accountId: accountId || undefined,
+        categoryId: categoryId || undefined,
+        tagId: tagId || undefined,
+        status: status !== 'all' ? status : undefined,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
+        sort: sort !== 'date_desc' ? sort : undefined,
+        offset: offset > 0 ? offset : undefined,
+        tx: txIdOverride !== undefined ? (txIdOverride ?? undefined) : (editingTx?.id ?? undefined),
+      }),
+    [debouncedQuery, accountId, categoryId, tagId, status, startDate, endDate, sort, offset, editingTx],
+  );
+
+  // Sync incoming URL changes (browser Back / Forward or deep links)
   useEffect(() => {
-    if (!initialFilters) return;
-    setSearchInput(initialFilters.q ?? '');
-    setDebouncedQuery(initialFilters.q ?? '');
-    setAccountId(initialFilters.accountId ? String(initialFilters.accountId) : '');
-    setCategoryId(initialFilters.categoryId ? String(initialFilters.categoryId) : '');
-    setTagId(initialFilters.tagId ? String(initialFilters.tagId) : '');
-    setStatus(initialFilters.status ?? 'all');
-    setStartDate(initialFilters.startDate ?? '');
-    setEndDate(initialFilters.endDate ?? '');
-    setOffset(0);
-    if (
-      initialFilters.accountId ||
-      initialFilters.categoryId ||
-      initialFilters.startDate ||
-      initialFilters.endDate
-    ) {
+    if (search === lastSyncedSearchRef.current) return;
+    lastSyncedSearchRef.current = search;
+    const parsed = parseTxSearch(search);
+    setSearchInput(parsed.q);
+    setDebouncedQuery(parsed.q);
+    setAccountId(parsed.accountId);
+    setCategoryId(parsed.categoryId);
+    setTagId(parsed.tagId);
+    setStatus(parsed.status);
+    setStartDate(parsed.startDate);
+    setEndDate(parsed.endDate);
+    setSort(parsed.sort);
+    setOffset(parsed.offset);
+    if (parsed.accountId || parsed.categoryId || parsed.tagId || parsed.startDate || parsed.endDate) {
       setShowFilters(true);
     }
-    onClearInitialFilters?.();
-  }, [initialFilters, onClearInitialFilters]);
+    setPendingTxId(parsed.txId);
+    if (parsed.txId === null) {
+      setEditingTx(null);
+    } else {
+      setEditingTx((cur) => {
+        if (cur?.id === parsed.txId) return cur;
+        return transactions.find((t) => t.id === parsed.txId) ?? cur;
+      });
+    }
+  }, [search, transactions]);
+
+  // Reflect filter edits in URL with replaceState so Back returns cleanly to the previous screen
+  useEffect(() => {
+    if (isFirstRenderRef.current) {
+      isFirstRenderRef.current = false;
+      return;
+    }
+    const url = buildCurrentUrl();
+    const qsIdx = url.indexOf('?');
+    const nextSearch = qsIdx >= 0 ? url.slice(qsIdx) : '';
+    if (nextSearch !== lastSyncedSearchRef.current) {
+      lastSyncedSearchRef.current = nextSearch;
+      const prevState =
+        window.history.state && typeof window.history.state === 'object'
+          ? (window.history.state as Record<string, unknown>)
+          : {};
+      navigate(url, { replace: true, state: prevState });
+    }
+  }, [buildCurrentUrl]);
+
+  // Resolve pendingTxId from URL once transactions load
+  useEffect(() => {
+    if (pendingTxId === null) return;
+    const found = transactions.find((t) => t.id === pendingTxId);
+    if (found) {
+      setEditingTx(found);
+      setPendingTxId(null);
+    }
+  }, [pendingTxId, transactions]);
+
+  const openDrawer = useCallback(
+    (tx: TransactionDto) => {
+      setEditingTx(tx);
+      setPendingTxId(null);
+      const url = buildCurrentUrl(tx.id);
+      const qsIdx = url.indexOf('?');
+      lastSyncedSearchRef.current = qsIdx >= 0 ? url.slice(qsIdx) : '';
+      navigate(url, { state: { drawer: true } });
+    },
+    [buildCurrentUrl],
+  );
+
+  const closeDrawer = useCallback(() => {
+    setEditingTx(null);
+    setPendingTxId(null);
+    const hasDrawerState = Boolean(
+      window.history.state && (window.history.state as { drawer?: boolean }).drawer,
+    );
+    if (hasDrawerState) {
+      window.history.back();
+    } else {
+      const url = buildCurrentUrl(null);
+      const qsIdx = url.indexOf('?');
+      lastSyncedSearchRef.current = qsIdx >= 0 ? url.slice(qsIdx) : '';
+      navigate(url, { replace: true });
+    }
+  }, [buildCurrentUrl]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setDebouncedQuery(searchInput);
-      setOffset(0);
+      setDebouncedQuery((prev) => {
+        if (prev !== searchInput) setOffset(0);
+        return searchInput;
+      });
     }, 220);
     return () => clearTimeout(timer);
   }, [searchInput]);
@@ -590,7 +702,7 @@ export function TransactionsPage({
                   return (
                     <tr
                       key={tx.id}
-                      onClick={() => setEditingTx(tx)}
+                      onClick={() => openDrawer(tx)}
                       className={`cursor-pointer transition-colors ${
                         selected
                           ? 'bg-blue-50/70'
@@ -765,7 +877,7 @@ export function TransactionsPage({
         accounts={accounts}
         categories={categories}
         tags={tags}
-        onClose={() => setEditingTx(null)}
+        onClose={closeDrawer}
         onUpdated={(updated) => {
           setTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
           onDataChanged();

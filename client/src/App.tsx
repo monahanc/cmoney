@@ -9,14 +9,13 @@ import {
 } from 'lucide-react';
 import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
 import { api, type TransactionQueryParams } from './lib/api';
+import { buildUrl, navigate, useRouter, type TabKey } from './lib/router';
 import { AccountsPage } from './pages/AccountsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
 import { ImportPage } from './pages/ImportPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { RulesPage } from './pages/RulesPage';
 import { TransactionsPage } from './pages/TransactionsPage';
-
-type TabKey = 'overview' | 'transactions' | 'accounts' | 'categories' | 'rules' | 'import';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; shortLabel: string; icon: typeof LayoutDashboard }> = [
   { key: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
@@ -28,14 +27,19 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; shortLabel: string; icon: t
 ];
 
 export function App() {
-  const [activeTab, setActiveTab] = useState<TabKey>('overview');
+  const route = useRouter();
+  const activeTab = route.tab;
+
   const [accounts, setAccounts] = useState<AccountDto[]>([]);
   const [categories, setCategories] = useState<CategoryDto[]>([]);
   const [tags, setTags] = useState<TagDto[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
-
-  const [txInitialFilters, setTxInitialFilters] = useState<TransactionQueryParams | null>(null);
   const [ruleDraftTx, setRuleDraftTx] = useState<TransactionDto | null>(null);
+
+  useEffect(() => {
+    const nav = NAV_ITEMS.find((n) => n.key === activeTab);
+    document.title = nav ? `${nav.label} — cmoney` : 'cmoney — Personal Finance';
+  }, [activeTab]);
 
   const loadReferenceData = useCallback(async () => {
     try {
@@ -60,14 +64,37 @@ export function App() {
     setRefreshKey((k) => k + 1);
   }, []);
 
+  const handleNavClick = useCallback((e: React.MouseEvent<HTMLAnchorElement>, tab: TabKey) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    navigate(buildUrl(tab));
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
   const navigateToTransactions = useCallback((filters: TransactionQueryParams) => {
-    setTxInitialFilters(filters);
-    setActiveTab('transactions');
+    const url = buildUrl('transactions', {
+      q: filters.q,
+      accountId: filters.accountId,
+      categoryId: filters.categoryId,
+      tagId: filters.tagId,
+      startDate: filters.startDate,
+      endDate: filters.endDate,
+      status: filters.status && filters.status !== 'all' ? filters.status : undefined,
+      sort: filters.sort && filters.sort !== 'date_desc' ? filters.sort : undefined,
+    });
+    navigate(url);
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
   const handleCreateRuleFromTx = useCallback((tx: TransactionDto) => {
     setRuleDraftTx(tx);
-    setActiveTab('rules');
+    const fromDrawer = Boolean(
+      window.history.state && (window.history.state as { drawer?: boolean }).drawer,
+    );
+    navigate(buildUrl('rules'), { replace: fromDrawer });
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
   return (
@@ -87,10 +114,11 @@ export function App() {
             const Icon = item.icon;
             const active = activeTab === item.key;
             return (
-              <button
+              <a
                 key={item.key}
-                type="button"
-                onClick={() => setActiveTab(item.key)}
+                href={buildUrl(item.key)}
+                onClick={(e) => handleNavClick(e, item.key)}
+                aria-current={active ? 'page' : undefined}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors min-h-[44px] ${
                   active
                     ? 'bg-blue-600 text-white shadow-xs'
@@ -99,7 +127,7 @@ export function App() {
               >
                 <Icon className="w-4 h-4 shrink-0" />
                 <span>{item.label}</span>
-              </button>
+              </a>
             );
           })}
         </nav>
@@ -111,10 +139,14 @@ export function App() {
 
       {/* Compact / iPad Portrait Top Bar */}
       <header className="lg:hidden sticky top-0 z-30 bg-slate-950 text-white px-4 py-3 flex items-center justify-between shadow-xs">
-        <div className="flex items-center gap-2.5">
+        <a
+          href={buildUrl('overview')}
+          onClick={(e) => handleNavClick(e, 'overview')}
+          className="flex items-center gap-2.5"
+        >
           <img src="/icon.svg" alt="cmoney" className="w-7 h-7 rounded-lg" />
           <span className="font-bold text-base tracking-tight">cmoney</span>
-        </div>
+        </a>
         <span className="text-xs font-medium text-slate-400">
           {NAV_ITEMS.find((n) => n.key === activeTab)?.label}
         </span>
@@ -124,19 +156,19 @@ export function App() {
       <main className="flex-1 min-w-0 px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
         {activeTab === 'overview' && (
           <OverviewPage
+            search={route.search}
             refreshKey={refreshKey}
             onJumpToTransactions={navigateToTransactions}
-            onNavigateAccounts={() => setActiveTab('accounts')}
+            onNavigateAccounts={() => navigate(buildUrl('accounts'))}
           />
         )}
 
         {activeTab === 'transactions' && (
           <TransactionsPage
+            search={route.search}
             accounts={accounts}
             categories={categories}
             tags={tags}
-            initialFilters={txInitialFilters}
-            onClearInitialFilters={() => setTxInitialFilters(null)}
             onCreateRuleFromTx={handleCreateRuleFromTx}
             onDataChanged={bumpRefresh}
           />
@@ -185,17 +217,18 @@ export function App() {
             const Icon = item.icon;
             const active = activeTab === item.key;
             return (
-              <button
+              <a
                 key={item.key}
-                type="button"
-                onClick={() => setActiveTab(item.key)}
+                href={buildUrl(item.key)}
+                onClick={(e) => handleNavClick(e, item.key)}
+                aria-current={active ? 'page' : undefined}
                 className={`flex flex-col items-center justify-center py-2 px-1 text-[10px] font-semibold gap-0.5 min-h-[54px] ${
                   active ? 'text-blue-600' : 'text-slate-500'
                 }`}
               >
                 <Icon className="w-5 h-5" />
                 <span className="truncate">{item.shortLabel}</span>
-              </button>
+              </a>
             );
           })}
         </div>
