@@ -8,7 +8,7 @@ import {
 } from '../../../shared/types.js';
 import type { DbInstance } from '../db/database.js';
 import { detectImporter, getImporter } from '../importers/registry.js';
-import type { TransactionImporter } from '../importers/types.js';
+import { computeDedupHash, type TransactionImporter } from '../importers/types.js';
 import { evaluateRules, getEnabledRules } from './rules.js';
 import { matchTransfers } from './transfers.js';
 
@@ -82,7 +82,7 @@ export function ensureCategoryHierarchy(
 
 export function previewImport(
   db: DbInstance,
-  params: { content: string; filename: string; importerId?: string },
+  params: { content: string; filename: string; importerId?: string; accountId?: number },
 ): ImportPreview {
   const importer = resolveImporter(params.content, params.importerId, params.filename);
   const existingAccounts = db
@@ -94,6 +94,13 @@ export function previewImport(
     account_type: AccountType;
     mask: string | null;
   }>;
+
+  const overrideAccount = params.accountId
+    ? existingAccounts.find((a) => a.id === params.accountId)
+    : undefined;
+  if (params.accountId && !overrideAccount) {
+    throw new Error(`Target account #${params.accountId} was not found.`);
+  }
 
   const parsed = importer.parse(params.content, {
     knownAccountNames: existingAccounts.map((a) => a.name),
@@ -114,15 +121,17 @@ export function previewImport(
     institution: string | null,
     mask: string | null,
   ) => {
+    if (overrideAccount) return overrideAccount;
     const byName = existingAccounts.find((a) => a.name.toLowerCase() === name.toLowerCase());
     if (byName) return byName;
-    if (accountType === 'investment' && institution && mask) {
-      return existingAccounts.find(
+    if (mask) {
+      const byMaskAndType = existingAccounts.find(
         (a) =>
-          a.account_type === 'investment' &&
-          a.institution?.toLowerCase() === institution.toLowerCase() &&
-          a.mask === mask,
+          a.mask === mask &&
+          (a.account_type === accountType ||
+            (institution && a.institution?.toLowerCase() === institution.toLowerCase())),
       );
+      if (byMaskAndType) return byMaskAndType;
     }
     return undefined;
   };
@@ -133,6 +142,8 @@ export function previewImport(
   let rowsDuplicate = 0;
   let minDate: string | null = null;
   let maxDate: string | null = null;
+
+  const overrideOccMap = new Map<string, number>();
 
   const previewRows = parsed.transactions.map((tx) => {
     const matched = matchExistingAccount(
@@ -147,7 +158,22 @@ export function previewImport(
     if (!minDate || tx.date < minDate) minDate = tx.date;
     if (!maxDate || tx.date > maxDate) maxDate = tx.date;
 
-    const isDuplicate = existingHashes.has(tx.dedupHash);
+    let effectiveHash = tx.dedupHash;
+    if (overrideAccount) {
+      const baseKey = `${overrideAccount.id}|${tx.date}|${tx.amountCents}|${tx.originalPayee.toLowerCase()}`;
+      const occ = overrideOccMap.get(baseKey) ?? 0;
+      overrideOccMap.set(baseKey, occ + 1);
+      effectiveHash = computeDedupHash(
+        importer.id,
+        `acct-${overrideAccount.id}`,
+        tx.date,
+        tx.amountCents,
+        tx.originalPayee,
+        occ,
+      );
+    }
+
+    const isDuplicate = existingHashes.has(effectiveHash);
     if (isDuplicate) {
       rowsDuplicate++;
     } else {
@@ -186,7 +212,13 @@ export function previewImport(
 
 export function commitImport(
   db: DbInstance,
-  params: { content: string; filename: string; importerId?: string; applyRules?: boolean },
+  params: {
+    content: string;
+    filename: string;
+    importerId?: string;
+    applyRules?: boolean;
+    accountId?: number;
+  },
 ): ImportResult {
   const importer = resolveImporter(params.content, params.importerId, params.filename);
   const existingAccounts = db
@@ -198,6 +230,13 @@ export function commitImport(
     account_type: AccountType;
     mask: string | null;
   }>;
+
+  const overrideAccount = params.accountId
+    ? existingAccounts.find((a) => a.id === params.accountId)
+    : undefined;
+  if (params.accountId && !overrideAccount) {
+    throw new Error(`Target account #${params.accountId} was not found.`);
+  }
 
   const accountIdByLower = new Map<string, number>(
     existingAccounts.map((a) => [a.name.toLowerCase(), a.id]),
@@ -245,28 +284,48 @@ export function commitImport(
 
   let batchId = 0;
 
+  const overrideOccMap = new Map<string, number>();
+
   const runTransaction = db.transaction(() => {
     const batchRes = insertBatch.run(importer.id, params.filename, parsed.transactions.length);
     batchId = Number(batchRes.lastInsertRowid);
 
     for (const tx of parsed.transactions) {
-      const existing = checkHash.get(tx.dedupHash);
+      let effectiveHash = tx.dedupHash;
+      if (overrideAccount) {
+        const baseKey = `${overrideAccount.id}|${tx.date}|${tx.amountCents}|${tx.originalPayee.toLowerCase()}`;
+        const occ = overrideOccMap.get(baseKey) ?? 0;
+        overrideOccMap.set(baseKey, occ + 1);
+        effectiveHash = computeDedupHash(
+          importer.id,
+          `acct-${overrideAccount.id}`,
+          tx.date,
+          tx.amountCents,
+          tx.originalPayee,
+          occ,
+        );
+      }
+
+      const existing = checkHash.get(effectiveHash);
       if (existing) {
         rowsSkipped++;
         continue;
       }
 
       const acctKey = tx.accountName.toLowerCase();
-      let accountId = accountIdByLower.get(acctKey);
-      if (!accountId && tx.inferredAccountType === 'investment' && tx.inferredInstitution && tx.inferredMask) {
+      let accountId = overrideAccount?.id ?? accountIdByLower.get(acctKey);
+      let resolvedAccountName = overrideAccount?.name ?? tx.accountName;
+      if (!accountId && tx.inferredMask) {
         const matched = existingAccounts.find(
           (a) =>
-            a.account_type === 'investment' &&
-            a.institution?.toLowerCase() === tx.inferredInstitution?.toLowerCase() &&
-            a.mask === tx.inferredMask,
+            a.mask === tx.inferredMask &&
+            (a.account_type === tx.inferredAccountType ||
+              (tx.inferredInstitution &&
+                a.institution?.toLowerCase() === tx.inferredInstitution.toLowerCase())),
         );
         if (matched) {
           accountId = matched.id;
+          resolvedAccountName = matched.name;
           accountIdByLower.set(acctKey, accountId);
         }
       }
@@ -300,7 +359,7 @@ export function commitImport(
       if (rules.length > 0) {
         const applied = evaluateRules(rules, {
           accountId,
-          accountName: tx.accountName,
+          accountName: resolvedAccountName,
           payee: tx.payee,
           originalPayee: tx.originalPayee,
           notes: tx.notes,
@@ -328,7 +387,7 @@ export function commitImport(
         notes: tx.notes,
         importBatchId: batchId,
         importSource: importer.id,
-        dedupHash: tx.dedupHash,
+        dedupHash: effectiveHash,
         activityType: tx.activityType ?? null,
         symbol: tx.symbol ?? null,
         quantity: tx.quantity ?? null,

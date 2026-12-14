@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { formatCents } from '@shared/format';
 import type {
+  AccountDto,
   HoldingsImportPreview,
   HoldingsImportResult,
   ImportBatch,
@@ -27,10 +28,11 @@ type ImportMode = 'banking' | 'holdings';
 
 interface ImportPageProps {
   search: string;
+  accounts: AccountDto[];
   onImportCommitted: () => void;
 }
 
-export function ImportPage({ search, onImportCommitted }: ImportPageProps) {
+export function ImportPage({ search, accounts, onImportCommitted }: ImportPageProps) {
   const initialMode: ImportMode =
     new URLSearchParams(search).get('mode') === 'holdings' ? 'holdings' : 'banking';
   const [mode, setModeState] = useState<ImportMode>(initialMode);
@@ -87,7 +89,7 @@ export function ImportPage({ search, onImportCommitted }: ImportPageProps) {
       </div>
 
       {mode === 'banking' ? (
-        <BankingImportSection onImportCommitted={onImportCommitted} />
+        <BankingImportSection accounts={accounts} onImportCommitted={onImportCommitted} />
       ) : (
         <HoldingsImportSection onImportCommitted={onImportCommitted} />
       )}
@@ -95,10 +97,17 @@ export function ImportPage({ search, onImportCommitted }: ImportPageProps) {
   );
 }
 
-function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => void }) {
+function BankingImportSection({
+  accounts,
+  onImportCommitted,
+}: {
+  accounts: AccountDto[];
+  onImportCommitted: () => void;
+}) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importers, setImporters] = useState<ImporterInfo[]>([]);
   const [selectedImporter, setSelectedImporter] = useState<string>('');
+  const [targetAccountId, setTargetAccountId] = useState<number | null>(null);
   const [batches, setBatches] = useState<ImportBatch[]>([]);
   const [applyRules, setApplyRules] = useState(true);
 
@@ -122,7 +131,12 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
     loadMetadata();
   }, []);
 
-  const runPreview = async (name: string, content: string, importerId?: string) => {
+  const runPreview = async (
+    name: string,
+    content: string,
+    importerId?: string,
+    acctId?: number | null,
+  ) => {
     setLoading(true);
     setError(null);
     setCommitResult(null);
@@ -131,6 +145,7 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
         filename: name,
         content,
         importerId: importerId || undefined,
+        accountId: acctId ?? undefined,
       });
       setPreview(res.preview);
     } catch (err) {
@@ -145,7 +160,7 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
     const text = await file.text();
     setFilename(file.name);
     setFileContent(text);
-    await runPreview(file.name, text, selectedImporter);
+    await runPreview(file.name, text, selectedImporter, targetAccountId);
   };
 
   const handleCommit = async () => {
@@ -158,6 +173,7 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
         content: fileContent,
         importerId: selectedImporter || undefined,
         applyRules,
+        accountId: targetAccountId ?? undefined,
       });
       setCommitResult(res.result);
       setPreview(null);
@@ -231,13 +247,13 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
                 const next = e.target.value;
                 setSelectedImporter(next);
                 if (filename && fileContent) {
-                  runPreview(filename, fileContent, next);
+                  runPreview(filename, fileContent, next, targetAccountId);
                 }
               }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
             >
               <option value="">
-                Auto-detect (Simplifi, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE)
+                Auto-detect (Simplifi, Chase, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE)
               </option>
               {importers.map((imp) => (
                 <option key={imp.id} value={imp.id}>
@@ -252,23 +268,49 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
             )}
           </div>
 
-          <div className="flex items-end">
-            <label className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-4 text-sm text-slate-700">
-              <input
-                type="checkbox"
-                checked={applyRules}
-                onChange={(e) => setApplyRules(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-blue-600"
-              />
-              Apply enabled categorization rules on import
+          <div>
+            <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Target Account (optional)
             </label>
+            <select
+              value={targetAccountId ?? ''}
+              onChange={(e) => {
+                const next = e.target.value ? Number(e.target.value) : null;
+                setTargetAccountId(next);
+                if (filename && fileContent) {
+                  runPreview(filename, fileContent, selectedImporter, next);
+                }
+              }}
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
+            >
+              <option value="">Auto-detect from file / account mask</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name}
+                  {acc.mask ? ` (••${acc.mask})` : ''}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-xs text-slate-500">
+              Pick a specific account for single-account bank exports (e.g. Chase credit cards).
+            </p>
           </div>
         </div>
 
+        <label className="inline-flex min-h-10 cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 text-xs font-medium text-slate-700">
+          <input
+            type="checkbox"
+            checked={applyRules}
+            onChange={(e) => setApplyRules(e.target.checked)}
+            className="h-4 w-4 rounded border-slate-300 text-blue-600"
+          />
+          Apply enabled categorization rules on import
+        </label>
+
         <div className="flex items-center justify-between">
           <p className="text-xs text-slate-500">
-            Supports Simplifi, Schwab, U.S. Bancorp Advisors, Fidelity 401(k), and E*TRADE activity
-            CSVs. Duplicates are automatically skipped and transfers auto-linked.
+            Supports Simplifi, Chase, Schwab, U.S. Bancorp Advisors, Fidelity 401(k), and E*TRADE
+            activity CSVs. Duplicates are automatically skipped and transfers auto-linked.
           </p>
           <button
             type="button"
@@ -297,7 +339,7 @@ function BankingImportSection({ onImportCommitted }: { onImportCommitted: () => 
                   const name = 'pasted-activity.csv';
                   setFilename(name);
                   setFileContent(pasteText);
-                  await runPreview(name, pasteText, selectedImporter);
+                  await runPreview(name, pasteText, selectedImporter, targetAccountId);
                 }}
                 className="min-h-10 rounded-xl bg-slate-900 px-4 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-40"
               >

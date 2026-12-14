@@ -1,4 +1,5 @@
 import type { ImporterInfo } from '../../../shared/types.js';
+import { chaseCreditImporter } from './chaseCredit.js';
 import { etradeActivityImporter } from './etradeActivity.js';
 import { fidelity401kTransactionsImporter } from './fidelity401kTransactions.js';
 import { schwabTransactionsImporter } from './schwabTransactions.js';
@@ -12,6 +13,7 @@ import { usbankAdvisorsActivitiesImporter } from './usbankAdvisorsActivities.js'
  */
 const IMPORTERS: TransactionImporter[] = [
   simplifiCsvImporter,
+  chaseCreditImporter,
   schwabTransactionsImporter,
   usbankAdvisorsActivitiesImporter,
   fidelity401kTransactionsImporter,

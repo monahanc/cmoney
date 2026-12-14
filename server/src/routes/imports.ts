@@ -10,6 +10,7 @@ const importPayloadSchema = z.object({
   filename: z.string().trim().min(1).max(260).default('upload.csv'),
   importerId: z.string().trim().optional(),
   applyRules: z.boolean().default(true),
+  accountId: z.number().int().positive().optional(),
 });
 
 export const importsRouter = new Hono();
@@ -50,6 +51,7 @@ importsRouter.post('/preview', async (c) => {
       content: parsed.data.content,
       filename: parsed.data.filename,
       importerId: parsed.data.importerId || undefined,
+      accountId: parsed.data.accountId,
     });
     return c.json({ preview });
   } catch (err) {
@@ -73,6 +75,7 @@ importsRouter.post('/commit', async (c) => {
       filename: parsed.data.filename,
       importerId: parsed.data.importerId || undefined,
       applyRules: parsed.data.applyRules,
+      accountId: parsed.data.accountId,
     });
     return c.json({ result }, 201);
   } catch (err) {
