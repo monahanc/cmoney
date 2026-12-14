@@ -88,7 +88,19 @@ export interface RuleRunResult {
   }>;
 }
 
+export interface HealthInfo {
+  status: string;
+  service: string;
+  gitSha: string;
+  commitTime: string | null;
+  timestamp: string;
+}
+
 export const api = {
+  getHealth() {
+    return request<HealthInfo>('/api/health');
+  },
+
   // Overview
   getOverview(params?: { startDate?: string; endDate?: string }) {
     const qs = new URLSearchParams();
@@ -366,7 +378,12 @@ export const api = {
     return request<{ batches: ImportBatch[] }>('/api/imports/batches');
   },
 
-  previewImport(payload: { content: string; filename: string; importerId?: string }) {
+  previewImport(payload: {
+    content: string;
+    filename: string;
+    importerId?: string;
+    accountId?: number;
+  }) {
     return request<{ preview: ImportPreview }>('/api/imports/preview', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -378,6 +395,7 @@ export const api = {
     filename: string;
     importerId?: string;
     applyRules?: boolean;
+    accountId?: number;
   }) {
     return request<{ result: ImportResult }>('/api/imports/commit', {
       method: 'POST',

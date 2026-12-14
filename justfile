@@ -1,5 +1,6 @@
 image := "registry.connormonahan.net/cmoney"
 git_hash := `git rev-parse --short HEAD`
+git_commit_time := `git log -1 --format=%cI`
 
 setup:
     pnpm install --frozen-lockfile
@@ -10,7 +11,7 @@ test:
     pnpm run test
 
 build:
-    docker build -t {{ image }}:{{ git_hash }} -t {{ image }}:latest .
+    docker build --build-arg GIT_SHA={{ git_hash }} --build-arg GIT_COMMIT_TIME={{ git_commit_time }} -t {{ image }}:{{ git_hash }} -t {{ image }}:latest .
 
 docker-push tag=git_hash: build
     docker push {{ image }}:{{ tag }}

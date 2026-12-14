@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
@@ -12,13 +13,50 @@ import { rulesRouter } from './routes/rules.js';
 import { tagsRouter } from './routes/tags.js';
 import { transactionsRouter } from './routes/transactions.js';
 
+function resolveBuildInfo(): { gitSha: string; commitTime: string | null } {
+  let gitSha = process.env.GIT_SHA?.trim() || '';
+  let commitTime = process.env.GIT_COMMIT_TIME?.trim() || '';
+
+  if (!gitSha || gitSha === 'dev') {
+    try {
+      gitSha = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+    } catch {
+      gitSha = gitSha || 'dev';
+    }
+  }
+
+  if (!commitTime) {
+    try {
+      commitTime = execFileSync('git', ['log', '-1', '--format=%cI'], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+    } catch {
+      commitTime = '';
+    }
+  }
+
+  return { gitSha: gitSha || 'dev', commitTime: commitTime || null };
+}
+
+const BUILD_INFO = resolveBuildInfo();
+
 export function createApp(): Hono {
   const app = new Hono();
 
   app.use('/api/*', cors());
 
   app.get('/api/health', (c) => {
-    return c.json({ status: 'ok', service: 'cmoney', timestamp: new Date().toISOString() });
+    return c.json({
+      status: 'ok',
+      service: 'cmoney',
+      gitSha: BUILD_INFO.gitSha,
+      commitTime: BUILD_INFO.commitTime,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.route('/api/overview', overviewRouter);

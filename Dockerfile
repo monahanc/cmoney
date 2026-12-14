@@ -35,10 +35,15 @@ RUN pnpm prune --prod
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 
+ARG GIT_SHA=dev
+ARG GIT_COMMIT_TIME=
+
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 ENV DATABASE_PATH=/app/data/cmoney.db
+ENV GIT_SHA=$GIT_SHA
+ENV GIT_COMMIT_TIME=$GIT_COMMIT_TIME
 
 RUN groupadd --system --gid 1001 nodejs && \
     useradd --system --uid 1001 cmoney && \

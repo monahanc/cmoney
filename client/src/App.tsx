@@ -9,7 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
-import { api, type TransactionQueryParams } from './lib/api';
+import { api, type HealthInfo, type TransactionQueryParams } from './lib/api';
 import { buildUrl, navigate, useRouter, type TabKey } from './lib/router';
 import { AccountsPage } from './pages/AccountsPage';
 import { CategoriesPage } from './pages/CategoriesPage';
@@ -29,6 +29,18 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; shortLabel: string; icon: t
   { key: 'import', label: 'Import CSV', shortLabel: 'Import', icon: Upload },
 ];
 
+function formatBuildTime(iso: string | null): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(dt);
+}
+
 export function App() {
   const route = useRouter();
   const activeTab = route.tab;
@@ -38,6 +50,14 @@ export function App() {
   const [tags, setTags] = useState<TagDto[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [ruleDraftTx, setRuleDraftTx] = useState<TransactionDto | null>(null);
+  const [buildInfo, setBuildInfo] = useState<HealthInfo | null>(null);
+
+  useEffect(() => {
+    api
+      .getHealth()
+      .then(setBuildInfo)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const nav = NAV_ITEMS.find((n) => n.key === activeTab);
@@ -136,8 +156,21 @@ export function App() {
           })}
         </nav>
 
-        <div className="p-4 border-t border-slate-800/80 text-[11px] text-slate-500">
-          Self-hosted · SQLite · AGPLv3
+        <div className="p-4 border-t border-slate-800/80 text-[11px] text-slate-500 space-y-0.5">
+          <div>Self-hosted · SQLite · AGPLv3</div>
+          {buildInfo && (
+            <div
+              className="font-mono text-[10px] text-slate-400 truncate"
+              title={
+                buildInfo.commitTime
+                  ? `Commit ${buildInfo.gitSha} (${buildInfo.commitTime})`
+                  : `Commit ${buildInfo.gitSha}`
+              }
+            >
+              {buildInfo.gitSha}
+              {buildInfo.commitTime ? ` · ${formatBuildTime(buildInfo.commitTime)}` : ''}
+            </div>
+          )}
         </div>
       </aside>
 
@@ -150,6 +183,11 @@ export function App() {
         >
           <img src="/icon.svg" alt="cmoney" className="w-7 h-7 rounded-lg" />
           <span className="font-bold text-base tracking-tight">cmoney</span>
+          {buildInfo && (
+            <span className="font-mono text-[10px] text-slate-400">
+              {buildInfo.gitSha}
+            </span>
+          )}
         </a>
         <span className="text-xs font-medium text-slate-400">
           {NAV_ITEMS.find((n) => n.key === activeTab)?.label}
@@ -229,7 +267,11 @@ export function App() {
         )}
 
         {activeTab === 'import' && (
-          <ImportPage search={route.search} onImportCommitted={bumpRefresh} />
+          <ImportPage
+            search={route.search}
+            accounts={accounts}
+            onImportCommitted={bumpRefresh}
+          />
         )}
       </main>
 
