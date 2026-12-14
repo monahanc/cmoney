@@ -57,6 +57,8 @@ Mount a persistent host directory to `/app/data` so your SQLite database survive
 - `DATABASE_PATH=/app/data/cmoney.db`
 - `PORT=3000`
 - `HOSTNAME=0.0.0.0`
+- `GEMINI_API_KEY` (optional — enables server-side **Auto-Categorize with Gemini** on the Transactions page)
+- `GEMINI_MODEL` (optional — defaults to `gemini-flash-latest`)
 
 ## Scripts
 

@@ -21,6 +21,7 @@
     "import:holdings": "tsx server/src/cli/import-holdings.ts"
   },
   "dependencies": {
+    "@google/genai": "^3.9.0",
     "@hono/node-server": "^1.14.1",
     "better-sqlite3": "^11.9.1",
     "hono": "^4.7.7",

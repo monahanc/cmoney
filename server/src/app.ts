@@ -5,6 +5,7 @@ import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { accountsRouter } from './routes/accounts.js';
+import { aiRouter } from './routes/ai.js';
 import { categoriesRouter } from './routes/categories.js';
 import { importsRouter } from './routes/imports.js';
 import { investmentsRouter } from './routes/investments.js';
@@ -67,6 +68,7 @@ export function createApp(): Hono {
   app.route('/api/rules', rulesRouter);
   app.route('/api/imports', importsRouter);
   app.route('/api/investments', investmentsRouter);
+  app.route('/api/ai', aiRouter);
 
   app.onError((err, c) => {
     console.error('[cmoney API error]', err);

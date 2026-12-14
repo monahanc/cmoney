@@ -1,6 +1,9 @@
 import type {
   AccountDto,
   AccountType,
+  AiCategorizeApplyResultDto,
+  AiCategorizePreviewDto,
+  AiCategorizeStatusDto,
   CategoryDto,
   CategoryKind,
   HoldingsImportPreview,
@@ -452,6 +455,32 @@ export const api = {
   deleteInvestmentSnapshot(id: number) {
     return request<{ deleted: boolean }>(`/api/investments/snapshots/${id}`, {
       method: 'DELETE',
+    });
+  },
+
+  // AI Categorization (Gemini)
+  getAiCategorizeStatus() {
+    return request<AiCategorizeStatusDto>('/api/ai/categorize/status');
+  },
+
+  previewAiCategorize(payload?: {
+    accountId?: number;
+    transactionIds?: number[];
+    limit?: number;
+  }) {
+    return request<AiCategorizePreviewDto>('/api/ai/categorize/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  applyAiCategorize(payload: {
+    assignments: Array<{ transactionId: number; categoryId: number }>;
+    markReviewed?: boolean;
+  }) {
+    return request<AiCategorizeApplyResultDto>('/api/ai/categorize/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     });
   },
 };

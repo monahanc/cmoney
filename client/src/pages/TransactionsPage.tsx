@@ -9,6 +9,7 @@ import {
   Filter,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/ty
 import { api, type TransactionQueryParams } from '../lib/api';
 import { buildUrl, navigate } from '../lib/router';
 import { AddTransactionModal } from '../components/AddTransactionModal';
+import { AiCategorizeModal } from '../components/AiCategorizeModal';
 import { TransactionDrawer } from '../components/TransactionDrawer';
 
 interface TransactionsPageProps {
@@ -133,6 +135,7 @@ export function TransactionsPage({
   const [editingTx, setEditingTx] = useState<TransactionDto | null>(null);
   const [pendingTxId, setPendingTxId] = useState<number | null>(initial.txId);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
 
   const lastSyncedSearchRef = useRef<string>(search);
   const isFirstRenderRef = useRef(true);
@@ -421,6 +424,15 @@ export function TransactionsPage({
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setAiModalOpen(true)}
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-sm font-semibold hover:bg-indigo-100 shadow-2xs min-h-[44px]"
+          >
+            <Sparkles className="w-4 h-4" />
+            Auto-Categorize
+          </button>
 
           <button
             type="button"
@@ -940,6 +952,19 @@ export function TransactionsPage({
         categories={categories}
         onClose={() => setAddModalOpen(false)}
         onCreated={() => {
+          loadTransactions();
+          onDataChanged();
+        }}
+      />
+
+      {/* Gemini Auto-Categorize Modal */}
+      <AiCategorizeModal
+        open={aiModalOpen}
+        accounts={accounts}
+        categories={categories}
+        defaultAccountId={accountId}
+        onClose={() => setAiModalOpen(false)}
+        onApplied={() => {
           loadTransactions();
           onDataChanged();
         }}

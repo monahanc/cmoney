@@ -495,3 +495,40 @@ export interface TaxYearSummaryDto {
     salesCount: number;
   };
 }
+
+export type AiConfidence = 'high' | 'medium' | 'low';
+
+export interface AiCategorizeStatusDto {
+  configured: boolean;
+  model: string;
+  uncategorizedCount: number;
+}
+
+export interface AiCategorizeSuggestionDto {
+  transactionId: number;
+  date: string;
+  accountId: number;
+  accountName: string;
+  payee: string;
+  amountCents: number;
+  categoryId: number;
+  categoryFullName: string;
+  categoryColor: string;
+  categoryKind: CategoryKind;
+  confidence: AiConfidence;
+  reason: string;
+}
+
+export interface AiCategorizePreviewDto {
+  model: string;
+  totalUncategorized: number;
+  categorizedHistoryCount: number;
+  suggestions: AiCategorizeSuggestionDto[];
+  skippedCount: number;
+  warnings: string[];
+}
+
+export interface AiCategorizeApplyResultDto {
+  updatedCount: number;
+  remainingUncategorizedCount: number;
+}

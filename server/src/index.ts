@@ -2,6 +2,13 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { getDb, getDefaultDbPath } from './db/database.js';
 
+// Load local .env if present (no-op in Docker/production when .env is absent)
+try {
+  process.loadEnvFile?.();
+} catch {
+  // Ignore missing .env file
+}
+
 // Initialize SQLite database on startup
 getDb();
 
