@@ -1,0 +1,25 @@
+services:
+  cmoney:
+    build: .
+    container_name: cmoney
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOSTNAME=0.0.0.0
+      - DATABASE_PATH=/app/data/cmoney.db
+      - TZ=America/Los_Angeles
+    volumes:
+      - ./data:/app/data
+    ports:
+      # Local LAN testing; comment out when serving solely behind Traefik proxy network
+      - "3000:3000"
+    # Example Traefik labels for private Tailscale access on your NAS:
+    # networks:
+    #   - proxy
+    # labels:
+    #   - traefik.enable=true
+    #   - traefik.http.routers.cmoney.rule=Host(`cmoney.your-tailnet.ts.net`)
+    #   - traefik.http.routers.cmoney.entrypoints=websecure
+    #   - traefik.http.routers.cmoney.tls.certresolver=tailscale
+    #   - traefik.http.services.cmoney.loadbalancer.server.port=3000

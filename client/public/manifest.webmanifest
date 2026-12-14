@@ -1,0 +1,17 @@
+{
+  "name": "cmoney — Personal Finance",
+  "short_name": "cmoney",
+  "description": "Self-hosted personal finance tracker",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
