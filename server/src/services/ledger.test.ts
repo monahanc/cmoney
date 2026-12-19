@@ -109,6 +109,24 @@ describe('Double-entry ledger & split transactions', () => {
     const [reloaded] = hydrateJournalEntries(db, [dinner.id], cardId);
     expect(reloaded.runningBalanceCents).toBe(-20000);
 
+    // Investment account uses latest holdings snapshot market value for balance_cents
+    const brokerageId = Number(
+      db
+        .prepare(
+          `INSERT INTO ledger_accounts (name, full_name, account_class, subtype)
+           VALUES ('Brokerage', 'Brokerage', 'asset', 'investment')`,
+        )
+        .run().lastInsertRowid,
+    );
+    db.prepare(
+      `INSERT INTO investment_snapshots (account_id, as_of_date, source_type, filename, total_value_cents, holdings_count)
+       VALUES (?, '2026-12-01', 'schwab_positions', 'old.csv', 10000000, 5),
+              (?, '2026-12-19', 'schwab_positions', 'new.csv', 12500000, 6)`,
+    ).run(brokerageId, brokerageId);
+
+    const updatedBalances = new Map(listLedgerAccounts(db).map((a) => [a.id, a.balanceCents]));
+    expect(updatedBalances.get(brokerageId)).toBe(12500000);
+
     db.close();
   });
 });

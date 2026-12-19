@@ -40,6 +40,20 @@ export function listLedgerAccounts(db: DbInstance): LedgerAccountDto[] {
   const rows = db
     .prepare(
       `
+      WITH latest_inv AS (
+        SELECT snap.account_id, snap.total_value_cents, snap.as_of_date
+        FROM investment_snapshots snap
+        INNER JOIN (
+          SELECT account_id, MAX(as_of_date) AS max_date
+          FROM investment_snapshots
+          GROUP BY account_id
+        ) latest ON latest.account_id = snap.account_id AND latest.max_date = snap.as_of_date
+        WHERE snap.id = (
+          SELECT MAX(s2.id)
+          FROM investment_snapshots s2
+          WHERE s2.account_id = snap.account_id AND s2.as_of_date = snap.as_of_date
+        )
+      )
       SELECT
         a.id,
         a.name,
@@ -53,12 +67,16 @@ export function listLedgerAccounts(db: DbInstance): LedgerAccountDto[] {
         a.is_hidden,
         a.is_system,
         a.notes,
-        COALESCE(SUM(s.amount_cents), 0) AS balance_cents,
+        CASE
+          WHEN li.account_id IS NOT NULL THEN li.total_value_cents
+          ELSE COALESCE(SUM(s.amount_cents), 0)
+        END AS balance_cents,
         COUNT(s.id) AS split_count,
-        MAX(e.date) AS last_entry_date
+        COALESCE(MAX(e.date), li.as_of_date) AS last_entry_date
       FROM ledger_accounts a
       LEFT JOIN splits s ON s.account_id = a.id
       LEFT JOIN journal_entries e ON e.id = s.entry_id
+      LEFT JOIN latest_inv li ON li.account_id = a.id
       GROUP BY a.id
       ORDER BY
         CASE a.account_class
