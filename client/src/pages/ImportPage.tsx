@@ -253,7 +253,7 @@ function BankingImportSection({
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
             >
               <option value="">
-                Auto-detect (Simplifi, Chase, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE)
+                Auto-detect (Simplifi, Chase, U.S. Bank, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE)
               </option>
               {importers.map((imp) => (
                 <option key={imp.id} value={imp.id}>
@@ -292,7 +292,7 @@ function BankingImportSection({
               ))}
             </select>
             <p className="mt-1.5 text-xs text-slate-500">
-              Pick a specific account for single-account bank exports (e.g. Chase credit cards).
+              Pick a specific account for single-account bank exports (e.g. Chase, U.S. Bank).
             </p>
           </div>
         </div>
@@ -309,7 +309,7 @@ function BankingImportSection({
 
         <div className="flex items-center justify-between">
           <p className="text-xs text-slate-500">
-            Supports Simplifi, Chase, Schwab, U.S. Bancorp Advisors, Fidelity 401(k), and E*TRADE
+            Supports Simplifi, Chase, U.S. Bank (Checking/Savings/Card), Schwab, U.S. Bancorp Advisors, Fidelity 401(k), and E*TRADE
             activity CSVs. Duplicates are automatically skipped and transfers auto-linked.
           </p>
           <button
@@ -385,7 +385,7 @@ function BankingImportSection({
               {filename ? filename : 'Drop a transaction CSV file here, or tap to choose from Files'}
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Works for both banking (Simplifi) and brokerage activity exports.
+              Works for both banking (Simplifi, Chase, U.S. Bank) and brokerage activity exports.
             </p>
           </div>
         )}

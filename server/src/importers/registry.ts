@@ -6,6 +6,7 @@ import { schwabTransactionsImporter } from './schwabTransactions.js';
 import { simplifiCsvImporter } from './simplifi.js';
 import type { TransactionImporter } from './types.js';
 import { usbankAdvisorsActivitiesImporter } from './usbankAdvisorsActivities.js';
+import { usbankBankingImporter } from './usbankBanking.js';
 
 /**
  * Unified registry of ALL transaction/activity CSV importers (both Banking & Investments).
@@ -14,6 +15,7 @@ import { usbankAdvisorsActivitiesImporter } from './usbankAdvisorsActivities.js'
 const IMPORTERS: TransactionImporter[] = [
   simplifiCsvImporter,
   chaseCreditImporter,
+  usbankBankingImporter,
   schwabTransactionsImporter,
   usbankAdvisorsActivitiesImporter,
   fidelity401kTransactionsImporter,

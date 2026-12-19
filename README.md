@@ -71,7 +71,7 @@ Mount a persistent host directory to `/app/data` so your SQLite database survive
 | `pnpm lint` | Run ESLint across the repository |
 | `pnpm test` | Run Vitest unit and importer tests |
 | `pnpm import:simplifi <file>` | Import a Quicken Simplifi CSV directly into SQLite |
-| `pnpm import:tx <files...>` | Import banking or brokerage activity CSVs (auto-detects Simplifi, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE) |
+| `pnpm import:tx <files...>` | Import banking or brokerage activity CSVs (auto-detects Simplifi, Chase, U.S. Bank, Schwab, US Bank Advisors, Fidelity 401k, E*TRADE) |
 | `pnpm import:holdings <files...>` | Import brokerage holdings CSV checkpoints (Schwab, US Bank Advisors, Fidelity, Stock Plan) |
 
 ## Commit Style
