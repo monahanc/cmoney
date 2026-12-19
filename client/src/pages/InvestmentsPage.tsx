@@ -33,7 +33,7 @@ import type {
   AssetClass,
   InvestmentsOverviewDto,
   TaxYearSummaryDto,
-  TransactionDto,
+  JournalEntryDto,
 } from '@shared/types';
 import { api } from '../lib/api';
 
@@ -87,7 +87,7 @@ export function InvestmentsPage({
   const [sortBy, setSortBy] = useState<SortKey>('value_desc');
   const [expandedSymbol, setExpandedSymbol] = useState<string | null>(null);
 
-  const [activityRows, setActivityRows] = useState<TransactionDto[]>([]);
+  const [activityRows, setActivityRows] = useState<JournalEntryDto[]>([]);
   const [activityTotal, setActivityTotal] = useState(0);
   const [activityLoading, setActivityLoading] = useState(false);
 
@@ -108,7 +108,7 @@ export function InvestmentsPage({
       })
       .then((res) => {
         if (!cancelled) {
-          setActivityRows(res.transactions);
+          setActivityRows(res.entries);
           setActivityTotal(res.total);
         }
       })
@@ -1079,7 +1079,7 @@ export function InvestmentsPage({
                           {formatIsoDateShort(tx.date)}
                         </td>
                         <td className="max-w-44 truncate px-3 py-2.5 text-slate-600">
-                          {tx.accountName}
+                          {tx.primaryAccountName}
                         </td>
                         <td className="px-3 py-2.5">
                           <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 font-medium capitalize text-slate-700">
@@ -1091,11 +1091,11 @@ export function InvestmentsPage({
                             {tx.symbol && (
                               <span className="font-bold text-slate-900">{tx.symbol}</span>
                             )}
-                            <span className="max-w-xs truncate text-slate-600">{tx.payee}</span>
-                            {tx.transferPeer && (
+                            <span className="max-w-xs truncate text-slate-600">{tx.description}</span>
+                            {tx.isTransfer && (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
                                 <ArrowLeftRight className="h-2.5 w-2.5" />
-                                {tx.transferPeer.accountName}
+                                {tx.offsetAccountName}
                               </span>
                             )}
                           </div>

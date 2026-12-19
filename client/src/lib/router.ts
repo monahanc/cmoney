@@ -5,7 +5,6 @@ export type TabKey =
   | 'transactions'
   | 'investments'
   | 'accounts'
-  | 'categories'
   | 'rules'
   | 'import';
 
@@ -14,7 +13,6 @@ export const TAB_PATHS: Record<TabKey, string> = {
   transactions: '/transactions',
   investments: '/investments',
   accounts: '/accounts',
-  categories: '/categories',
   rules: '/rules',
   import: '/import',
 };
@@ -34,13 +32,13 @@ export function pathnameToTab(pathname: string): TabKey {
     case '/overview':
       return 'overview';
     case '/transactions':
+    case '/ledger':
       return 'transactions';
     case '/investments':
       return 'investments';
     case '/accounts':
-      return 'accounts';
     case '/categories':
-      return 'categories';
+      return 'accounts';
     case '/rules':
       return 'rules';
     case '/import':

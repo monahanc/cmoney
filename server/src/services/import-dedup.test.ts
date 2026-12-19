@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { openDatabase } from '../db/database.js';
+import { getSystemLedgerAccounts, openDatabase } from '../db/database.js';
 import { commitImport, previewImport } from './import-service.js';
+import { createJournalEntry, reassignEntryOffsetAccount } from './ledger.js';
 
 describe('cross-source and edit-resilient transaction deduplication', () => {
   it('deduplicates Simplifi transactions against later U.S. Bank CSV imports despite payee rewrites, date shifts, and manual edits', () => {
@@ -20,23 +21,18 @@ describe('cross-source and edit-resilient transaction deduplication', () => {
     });
     expect(first.batch.rowsImported).toBe(5);
 
-    // Simulate manual user edits to category, payee, and notes on existing transactions
-    const diningCat = db
-      .prepare(`SELECT id FROM categories WHERE full_name = 'Dining & Drinks'`)
+    // Simulate manual user edits to offset account, description, and notes
+    const diningAcc = db
+      .prepare(`SELECT id FROM ledger_accounts WHERE full_name = 'Dining & Drinks'`)
+      .get() as { id: number };
+    const targetEntry = db
+      .prepare(`SELECT id FROM journal_entries WHERE original_description = 'Target'`)
       .get() as { id: number };
     db.prepare(
-      `UPDATE transactions SET payee = 'My Custom Target Label', category_id = ?, notes = 'Manually categorized'
-       WHERE original_payee = 'Target'`,
-    ).run(diningCat.id);
+      `UPDATE journal_entries SET description = 'My Custom Target Label', notes = 'Manually categorized' WHERE id = ?`,
+    ).run(targetEntry.id);
+    reassignEntryOffsetAccount(db, targetEntry.id, diningAcc.id);
 
-    // Now import a direct U.S. Bank Credit Card CSV covering the overlapping window + new charges:
-    // - 11/20 PAYMENT   THANK YOU: same day, multi-space payee -> duplicate
-    // - 11/23 SP BEVMO ...: same day, completely rewritten payee -> duplicate
-    // - 12/14 BURGER JOINT DOWNTOWN ...: +4 day posting shift -> duplicate
-    // - 12/14 TARGET T-0321 ...: +2 day posting shift + user edited payee/category -> duplicate
-    // - 12/14 CLOUD HOST #1 (-5.00): matches existing 12/12 -5.00 -> duplicate
-    // - 12/14 CLOUD HOST #2 (-5.00): second identical charge -> NEW (1-to-1 matching!)
-    // - 12/16 ONLINE RETAILER (-50.29): brand new charge -> NEW
     const usbankCreditCsv = `"Date","Transaction","Name","Memo","Amount"
 "2026-11-20","CREDIT","PAYMENT   THANK YOU","WEB AUTOMTC; 00300; ; ; ; ;","250.00"
 "2026-11-23","DEBIT","SP BEVMO               187-77723866  CA","24000000000000000000001; 05921; ; ; ; ;","-37.56"
@@ -62,14 +58,19 @@ describe('cross-source and edit-resilient transaction deduplication', () => {
     expect(committed.batch.rowsImported).toBe(2);
     expect(committed.batch.rowsSkipped).toBe(5);
 
-    // Manual edit on Target row is preserved untouched
+    // Manual edit on Target entry is preserved untouched
     const targetRow = db
-      .prepare(`SELECT payee, category_id, notes FROM transactions WHERE original_payee = 'Target'`)
-      .get() as { payee: string; category_id: number; notes: string };
+      .prepare(
+        `SELECT e.description, e.notes, so.account_id AS offset_id
+         FROM journal_entries e
+         JOIN splits so ON so.entry_id = e.id AND so.amount_cents > 0
+         WHERE e.id = ?`,
+      )
+      .get(targetEntry.id) as { description: string; notes: string; offset_id: number };
     expect(targetRow).toEqual({
-      payee: 'My Custom Target Label',
-      category_id: diningCat.id,
+      description: 'My Custom Target Label',
       notes: 'Manually categorized',
+      offset_id: diningAcc.id,
     });
 
     // Re-importing the exact same bank CSV skips all 7 rows
@@ -98,34 +99,34 @@ describe('cross-source and edit-resilient transaction deduplication', () => {
     const db = openDatabase(':memory:');
     const accRes = db
       .prepare(
-        `INSERT INTO accounts (name, institution, account_type, mask) VALUES ('My Checking', 'U.S. Bank', 'checking', '8888')`,
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution, mask)
+         VALUES ('My Checking', 'My Checking', 'asset', 'checking', 'U.S. Bank', '8888')`,
       )
       .run();
     const accountId = Number(accRes.lastInsertRowid);
+    const sys = getSystemLedgerAccounts(db);
 
-    // Manually entered transaction (import_source = NULL, dedup_hash = NULL)
-    const uncat = db
-      .prepare(`SELECT id FROM categories WHERE full_name = 'Uncategorized'`)
-      .get() as { id: number };
-    db.prepare(
-      `INSERT INTO transactions (account_id, date, payee, original_payee, category_id, amount_cents)
-       VALUES (?, '2026-12-10', 'Local Bakery', 'Local Bakery', ?, -1425)`,
-    ).run(accountId, uncat.id);
+    createJournalEntry(db, {
+      date: '2026-12-10',
+      description: 'Local Bakery',
+      splits: [
+        { accountId, amountCents: -1425 },
+        { accountId: sys.imbalanceId, amountCents: 1425 },
+      ],
+    });
 
     const bankCsv = `"Date","Transaction","Name","Memo","Amount"
 "2026-12-10","DEBIT","LOCAL BAKERY #12","Download from usbank.com.","-14.25"
 "2026-12-11","DEBIT","CORNER MARKET","Download from usbank.com.","-28.50"
 `;
 
-    // Import #1 via filename auto-match (no accountId override)
     const r1 = commitImport(db, {
       content: bankCsv,
       filename: 'Checking - 8888_12-01-2026_12-15-2026.csv',
     });
-    expect(r1.batch.rowsImported).toBe(1); // Local Bakery skipped via manual-entry cross-source match
+    expect(r1.batch.rowsImported).toBe(1);
     expect(r1.batch.rowsSkipped).toBe(1);
 
-    // Import #2 of the same CSV using explicit accountId override and a generic filename (different dedup_hash!)
     const r2 = commitImport(db, {
       content: bankCsv,
       filename: 'export.csv',

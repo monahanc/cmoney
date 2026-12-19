@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  EyeOff,
   Filter,
+  GitFork,
   Plus,
   Search,
   Sparkles,
@@ -14,19 +15,19 @@ import {
   X,
 } from 'lucide-react';
 import { formatCents, formatIsoDateShort } from '@shared/format';
-import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
+import type { JournalEntryDto, LedgerAccountDto, TagDto } from '@shared/types';
 import { api, type TransactionQueryParams } from '../lib/api';
 import { buildUrl, navigate } from '../lib/router';
 import { AddTransactionModal } from '../components/AddTransactionModal';
 import { AiCategorizeModal } from '../components/AiCategorizeModal';
+import { LedgerAccountSelect } from '../components/LedgerAccountSelect';
 import { TransactionDrawer } from '../components/TransactionDrawer';
 
 interface TransactionsPageProps {
   search: string;
-  accounts: AccountDto[];
-  categories: CategoryDto[];
+  accounts: LedgerAccountDto[];
   tags: TagDto[];
-  onCreateRuleFromTx: (tx: TransactionDto) => void;
+  onCreateRuleFromEntry: (entry: JournalEntryDto) => void;
   onDataChanged: () => void;
 }
 
@@ -34,11 +35,12 @@ const VALID_STATUSES = new Set<NonNullable<TransactionQueryParams['status']>>([
   'all',
   'unreviewed',
   'reviewed',
+  'imbalanced',
   'uncategorized',
+  'splits',
   'spending',
   'income',
   'transfers',
-  'excluded',
 ]);
 
 const VALID_SORTS = new Set<NonNullable<TransactionQueryParams['sort']>>([
@@ -63,12 +65,13 @@ function parseTxSearch(search: string) {
   const rawOffset = Number(sp.get('offset') ?? '0');
   const rawTx = Number(sp.get('tx') ?? '');
   const accountId = sp.get('accountId') ?? '';
-  // Default to 'banking' when browsing generally, or 'all' when a specific accountId is filtered
-  const defaultScope: NonNullable<TransactionQueryParams['scope']> = accountId ? 'all' : 'banking';
+  const offsetAccountId = sp.get('offsetAccountId') ?? sp.get('categoryId') ?? '';
+  const defaultScope: NonNullable<TransactionQueryParams['scope']> =
+    accountId || offsetAccountId ? 'all' : 'banking';
   return {
     q: sp.get('q') ?? '',
     accountId,
-    categoryId: sp.get('categoryId') ?? '',
+    offsetAccountId,
     tagId: sp.get('tagId') ?? '',
     status: rawStatus && VALID_STATUSES.has(rawStatus) ? rawStatus : 'all',
     scope: rawScope && VALID_SCOPES.has(rawScope) ? rawScope : defaultScope,
@@ -86,29 +89,37 @@ const STATUS_PILLS: Array<{
 }> = [
   { id: 'all', label: 'All' },
   { id: 'unreviewed', label: 'Unreviewed' },
-  { id: 'uncategorized', label: 'Uncategorized' },
-  { id: 'spending', label: 'Spending' },
+  { id: 'imbalanced', label: 'Imbalanced' },
+  { id: 'splits', label: 'Splits' },
+  { id: 'spending', label: 'Expenses' },
   { id: 'income', label: 'Income' },
   { id: 'transfers', label: 'Transfers' },
-  { id: 'excluded', label: 'Excluded' },
 ];
 
 const PAGE_SIZE = 75;
 
+function getColumnLabels(focusAccount: LedgerAccountDto | null): { debit: string; credit: string } {
+  if (!focusAccount) return { debit: 'Debit (+)', credit: 'Credit (−)' };
+  if (focusAccount.accountClass === 'liability') return { debit: 'Payment (Dr)', credit: 'Charge (Cr)' };
+  if (focusAccount.accountClass === 'asset') return { debit: 'Deposit (Dr)', credit: 'Withdrawal (Cr)' };
+  if (focusAccount.accountClass === 'expense') return { debit: 'Expense (Dr)', credit: 'Rebate (Cr)' };
+  if (focusAccount.accountClass === 'income') return { debit: 'Charge (Dr)', credit: 'Income (Cr)' };
+  return { debit: 'Debit (Dr)', credit: 'Credit (Cr)' };
+}
+
 export function TransactionsPage({
   search,
   accounts,
-  categories,
   tags,
-  onCreateRuleFromTx,
+  onCreateRuleFromEntry,
   onDataChanged,
 }: TransactionsPageProps) {
   const initial = parseTxSearch(search);
-  const [searchInput, setSearchInput] = useState(initial.q);
-  const [debouncedQuery, setDebouncedQuery] = useState(initial.q);
-  const [accountId, setAccountId] = useState<string>(initial.accountId);
-  const [categoryId, setCategoryId] = useState<string>(initial.categoryId);
-  const [tagId, setTagId] = useState<string>(initial.tagId);
+
+  const [q, setQ] = useState(initial.q);
+  const [accountId, setAccountId] = useState(initial.accountId);
+  const [offsetAccountId, setOffsetAccountId] = useState(initial.offsetAccountId);
+  const [tagId, setTagId] = useState(initial.tagId);
   const [status, setStatus] = useState<NonNullable<TransactionQueryParams['status']>>(
     initial.status,
   );
@@ -117,56 +128,60 @@ export function TransactionsPage({
   const [endDate, setEndDate] = useState(initial.endDate);
   const [sort, setSort] = useState<NonNullable<TransactionQueryParams['sort']>>(initial.sort);
   const [offset, setOffset] = useState(initial.offset);
-  const [showFilters, setShowFilters] = useState(
-    Boolean(initial.accountId || initial.categoryId || initial.tagId || initial.startDate || initial.endDate),
-  );
 
-  const [transactions, setTransactions] = useState<TransactionDto[]>([]);
+  const [entries, setEntries] = useState<JournalEntryDto[]>([]);
   const [total, setTotal] = useState(0);
   const [sumCents, setSumCents] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [showFilters, setShowFilters] = useState(
+    Boolean(initial.accountId || initial.offsetAccountId || initial.tagId || initial.startDate || initial.endDate),
+  );
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
-  const [bulkCategoryId, setBulkCategoryId] = useState('');
-  const [bulkTagId, setBulkTagId] = useState('');
+  const [expandedSplitIds, setExpandedSplitIds] = useState<Set<number>>(new Set());
+  const [bulkOffsetAccountId, setBulkOffsetAccountId] = useState<number | null>(null);
+  const [bulkTagId, setBulkTagId] = useState<string>('');
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  const [editingTx, setEditingTx] = useState<TransactionDto | null>(null);
-  const [pendingTxId, setPendingTxId] = useState<number | null>(initial.txId);
-  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<JournalEntryDto | null>(null);
+  const [urlTxId, setUrlTxId] = useState<number | null>(initial.txId);
+  const [addOpen, setAddOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiStatus, setAiStatus] = useState<{ configured: boolean; uncategorizedCount: number }>({
+    configured: false,
+    uncategorizedCount: 0,
+  });
 
-  const lastSyncedSearchRef = useRef<string>(search);
-  const isFirstRenderRef = useRef(true);
+  const lastUrlRef = useRef(buildUrl('transactions') + search);
 
-  const buildCurrentUrl = useCallback(
-    (txIdOverride?: number | null) =>
-      buildUrl('transactions', {
-        q: debouncedQuery || undefined,
-        accountId: accountId || undefined,
-        categoryId: categoryId || undefined,
-        tagId: tagId || undefined,
-        status: status !== 'all' ? status : undefined,
-        scope: scope !== 'banking' ? scope : undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
-        sort: sort !== 'date_desc' ? sort : undefined,
-        offset: offset > 0 ? offset : undefined,
-        tx: txIdOverride !== undefined ? (txIdOverride ?? undefined) : (editingTx?.id ?? undefined),
-      }),
-    [debouncedQuery, accountId, categoryId, tagId, status, scope, startDate, endDate, sort, offset, editingTx],
+  const focusAccount = useMemo(
+    () => (accountId ? (accounts.find((a) => String(a.id) === accountId) ?? null) : null),
+    [accounts, accountId],
   );
+  const colLabels = getColumnLabels(focusAccount);
 
-  // Sync incoming URL changes (browser Back / Forward or deep links)
+  const loadAiStatus = useCallback(() => {
+    api
+      .getAiCategorizeStatus()
+      .then((res) =>
+        setAiStatus({ configured: res.configured, uncategorizedCount: res.uncategorizedCount }),
+      )
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
-    if (search === lastSyncedSearchRef.current) return;
-    lastSyncedSearchRef.current = search;
+    loadAiStatus();
+  }, [loadAiStatus]);
+
+  useEffect(() => {
+    const currentUrl = buildUrl('transactions') + search;
+    if (currentUrl === lastUrlRef.current) return;
+    lastUrlRef.current = currentUrl;
     const parsed = parseTxSearch(search);
-    setSearchInput(parsed.q);
-    setDebouncedQuery(parsed.q);
+    setQ(parsed.q);
     setAccountId(parsed.accountId);
-    setCategoryId(parsed.categoryId);
+    setOffsetAccountId(parsed.offsetAccountId);
     setTagId(parsed.tagId);
     setStatus(parsed.status);
     setScope(parsed.scope);
@@ -174,117 +189,105 @@ export function TransactionsPage({
     setEndDate(parsed.endDate);
     setSort(parsed.sort);
     setOffset(parsed.offset);
-    if (parsed.accountId || parsed.categoryId || parsed.tagId || parsed.startDate || parsed.endDate) {
-      setShowFilters(true);
-    }
-    setPendingTxId(parsed.txId);
-    if (parsed.txId === null) {
-      setEditingTx(null);
-    } else {
-      setEditingTx((cur) => {
-        if (cur?.id === parsed.txId) return cur;
-        return transactions.find((t) => t.id === parsed.txId) ?? cur;
-      });
-    }
-  }, [search, transactions]);
-
-  // Reflect filter edits in URL with replaceState so Back returns cleanly to the previous screen
-  useEffect(() => {
-    if (isFirstRenderRef.current) {
-      isFirstRenderRef.current = false;
-      return;
-    }
-    const url = buildCurrentUrl();
-    const qsIdx = url.indexOf('?');
-    const nextSearch = qsIdx >= 0 ? url.slice(qsIdx) : '';
-    if (nextSearch !== lastSyncedSearchRef.current) {
-      lastSyncedSearchRef.current = nextSearch;
-      const prevState =
-        window.history.state && typeof window.history.state === 'object'
-          ? (window.history.state as Record<string, unknown>)
-          : {};
-      navigate(url, { replace: true, state: prevState });
-    }
-  }, [buildCurrentUrl]);
-
-  // Resolve pendingTxId from URL once transactions load
-  useEffect(() => {
-    if (pendingTxId === null) return;
-    const found = transactions.find((t) => t.id === pendingTxId);
-    if (found) {
-      setEditingTx(found);
-      setPendingTxId(null);
-    }
-  }, [pendingTxId, transactions]);
-
-  const openDrawer = useCallback(
-    (tx: TransactionDto) => {
-      setEditingTx(tx);
-      setPendingTxId(null);
-      const url = buildCurrentUrl(tx.id);
-      const qsIdx = url.indexOf('?');
-      lastSyncedSearchRef.current = qsIdx >= 0 ? url.slice(qsIdx) : '';
-      navigate(url, { state: { drawer: true } });
-    },
-    [buildCurrentUrl],
-  );
-
-  const closeDrawer = useCallback(() => {
-    setEditingTx(null);
-    setPendingTxId(null);
-    const hasDrawerState = Boolean(
-      window.history.state && (window.history.state as { drawer?: boolean }).drawer,
-    );
-    if (hasDrawerState) {
-      window.history.back();
-    } else {
-      const url = buildCurrentUrl(null);
-      const qsIdx = url.indexOf('?');
-      lastSyncedSearchRef.current = qsIdx >= 0 ? url.slice(qsIdx) : '';
-      navigate(url, { replace: true });
-    }
-  }, [buildCurrentUrl]);
+    setUrlTxId(parsed.txId);
+    if (!parsed.txId) setEditingEntry(null);
+  }, [search]);
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedQuery((prev) => {
-        if (prev !== searchInput) setOffset(0);
-        return searchInput;
-      });
-    }, 220);
-    return () => clearTimeout(timer);
-  }, [searchInput]);
+    const defaultScope = accountId || offsetAccountId ? 'all' : 'banking';
+    const nextUrl = buildUrl('transactions', {
+      q: q || undefined,
+      accountId: accountId || undefined,
+      offsetAccountId: offsetAccountId || undefined,
+      tagId: tagId || undefined,
+      status: status !== 'all' ? status : undefined,
+      scope: scope !== defaultScope ? scope : undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      sort: sort !== 'date_desc' ? sort : undefined,
+      offset: offset > 0 ? offset : undefined,
+      tx: urlTxId ?? undefined,
+    });
+    if (nextUrl !== lastUrlRef.current) {
+      lastUrlRef.current = nextUrl;
+      navigate(nextUrl, { replace: true });
+    }
+  }, [q, accountId, offsetAccountId, tagId, status, scope, startDate, endDate, sort, offset, urlTxId]);
 
-  const loadTransactions = useCallback(async () => {
+  const loadEntries = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const res = await api.listTransactions({
-        q: debouncedQuery || undefined,
-        accountId: accountId ? Number(accountId) : undefined,
-        categoryId: categoryId ? Number(categoryId) : undefined,
-        tagId: tagId ? Number(tagId) : undefined,
-        startDate: startDate || undefined,
-        endDate: endDate || undefined,
+        q: q || undefined,
+        accountId: accountId || undefined,
+        offsetAccountId: offsetAccountId || undefined,
+        tagId: tagId || undefined,
         status,
         scope,
+        startDate: startDate || undefined,
+        endDate: endDate || undefined,
         sort,
         limit: PAGE_SIZE,
         offset,
       });
-      setTransactions(res.transactions);
+      setEntries(res.entries);
       setTotal(res.total);
       setSumCents(res.sumCents);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load transactions');
+      setError(err instanceof Error ? err.message : 'Failed to load ledger entries');
     } finally {
       setLoading(false);
     }
-  }, [debouncedQuery, accountId, categoryId, tagId, startDate, endDate, status, scope, sort, offset]);
+  }, [q, accountId, offsetAccountId, tagId, status, scope, startDate, endDate, sort, offset]);
 
   useEffect(() => {
-    loadTransactions();
-  }, [loadTransactions]);
+    const timer = setTimeout(() => {
+      loadEntries();
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [loadEntries]);
+
+  useEffect(() => {
+    if (!urlTxId) return;
+    const found = entries.find((e) => e.id === urlTxId);
+    if (found) {
+      setEditingEntry(found);
+      return;
+    }
+    api
+      .getTransaction(urlTxId)
+      .then((res) => setEditingEntry(res))
+      .catch(() => setUrlTxId(null));
+  }, [urlTxId, entries]);
+
+  const openDrawer = (entry: JournalEntryDto) => {
+    setEditingEntry(entry);
+    setUrlTxId(entry.id);
+    const nextUrl = buildUrl('transactions', {
+      q: q || undefined,
+      accountId: accountId || undefined,
+      offsetAccountId: offsetAccountId || undefined,
+      tagId: tagId || undefined,
+      status: status !== 'all' ? status : undefined,
+      scope: scope !== (accountId || offsetAccountId ? 'all' : 'banking') ? scope : undefined,
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      sort: sort !== 'date_desc' ? sort : undefined,
+      offset: offset > 0 ? offset : undefined,
+      tx: entry.id,
+    });
+    lastUrlRef.current = nextUrl;
+    navigate(nextUrl, { state: { drawer: true } });
+  };
+
+  const closeDrawer = () => {
+    setEditingEntry(null);
+    setUrlTxId(null);
+    if (window.history.state && (window.history.state as { drawer?: boolean }).drawer) {
+      window.history.back();
+    }
+  };
 
   const toggleSelect = (id: number) => {
     setSelectedIds((prev) => {
@@ -295,66 +298,46 @@ export function TransactionsPage({
     });
   };
 
-  const toggleSelectAllOnPage = () => {
-    if (transactions.length === 0) return;
-    const allSelected = transactions.every((t) => selectedIds.has(t.id));
-    if (allSelected) {
+  const toggleSelectAll = () => {
+    if (selectedIds.size === entries.length) {
       setSelectedIds(new Set());
     } else {
-      setSelectedIds(new Set(transactions.map((t) => t.id)));
+      setSelectedIds(new Set(entries.map((e) => e.id)));
     }
   };
 
-  const handleQuickReview = async (tx: TransactionDto, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const nextReviewed = !tx.isReviewed;
-    setTransactions((prev) =>
-      prev.map((item) => (item.id === tx.id ? { ...item, isReviewed: nextReviewed } : item)),
-    );
-    try {
-      await api.updateTransaction(tx.id, { isReviewed: nextReviewed });
-      onDataChanged();
-    } catch {
-      loadTransactions();
-    }
-  };
-
-  const handleInlineCategory = async (tx: TransactionDto, nextCatId: string) => {
-    const cid = nextCatId ? Number(nextCatId) : null;
-    try {
-      const res = await api.updateTransaction(tx.id, { categoryId: cid });
-      setTransactions((prev) =>
-        prev.map((item) => (item.id === tx.id ? res.transaction : item)),
-      );
-      onDataChanged();
-    } catch {
-      loadTransactions();
-    }
+  const toggleExpandSplit = (id: number, ev: React.MouseEvent) => {
+    ev.stopPropagation();
+    setExpandedSplitIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   const handleBulkAction = async (
-    action:
-      | 'mark_reviewed'
-      | 'mark_unreviewed'
-      | 'set_category'
-      | 'add_tag'
-      | 'set_excluded'
-      | 'delete',
-    opts?: { categoryId?: number | null; tagId?: number; isExcluded?: boolean },
+    action: 'mark_reviewed' | 'mark_unreviewed' | 'set_offset_account' | 'add_tag' | 'delete',
   ) => {
     const ids = Array.from(selectedIds);
     if (ids.length === 0) return;
-    if (action === 'delete' && !window.confirm(`Delete ${ids.length} selected transactions?`)) {
-      return;
-    }
+    if (action === 'delete' && !confirm(`Delete ${ids.length} selected journal entries?`)) return;
+    if (action === 'set_offset_account' && !bulkOffsetAccountId) return;
+    if (action === 'add_tag' && !bulkTagId) return;
 
     setBulkBusy(true);
     try {
-      await api.bulkUpdateTransactions({ ids, action, ...opts });
+      await api.bulkUpdateTransactions({
+        ids,
+        action,
+        offsetAccountId: action === 'set_offset_account' ? (bulkOffsetAccountId ?? undefined) : undefined,
+        tagId: action === 'add_tag' ? Number(bulkTagId) : undefined,
+      });
       setSelectedIds(new Set());
-      setBulkCategoryId('');
+      setBulkOffsetAccountId(null);
       setBulkTagId('');
-      await loadTransactions();
+      await loadEntries();
+      loadAiStatus();
       onDataChanged();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Bulk action failed');
@@ -363,105 +346,112 @@ export function TransactionsPage({
     }
   };
 
+  const hasActiveFilters = Boolean(
+    q || accountId || offsetAccountId || tagId || startDate || endDate || status !== 'all',
+  );
+
   const resetAllFilters = () => {
-    setSearchInput('');
-    setDebouncedQuery('');
+    setQ('');
     setAccountId('');
-    setCategoryId('');
+    setOffsetAccountId('');
     setTagId('');
-    setStatus('all');
     setStartDate('');
     setEndDate('');
+    setStatus('all');
+    setScope('banking');
     setOffset(0);
   };
 
-  const hasActiveFilters = Boolean(
-    debouncedQuery || accountId || categoryId || tagId || status !== 'all' || startDate || endDate,
-  );
-
   const pageStart = total === 0 ? 0 : offset + 1;
-  const pageEnd = Math.min(offset + transactions.length, total);
+  const pageEnd = Math.min(offset + entries.length, total);
 
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Transactions</h1>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            {total.toLocaleString()} matching · Net sum:{' '}
-            <span
-              className={`font-semibold ${sumCents >= 0 ? 'text-emerald-600' : 'text-slate-800'}`}
-            >
-              {formatCents(sumCents, { showPlus: true })}
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            {focusAccount ? focusAccount.fullName : 'Ledger Register'}
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5 tabular-nums">
+            {total.toLocaleString()} {total === 1 ? 'entry' : 'entries'} · Net{' '}
+            <span className={sumCents >= 0 ? 'text-emerald-700 font-medium' : 'text-slate-700 font-medium'}>
+              {formatCents(sumCents, { showPlus: sumCents > 0 })}
             </span>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
-            {(
-              [
-                ['banking', 'Banking'],
-                ['investments', 'Investments'],
-                ['all', 'All'],
-              ] as const
-            ).map(([key, label]) => (
+          {/* Scope Switch */}
+          <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+            {(['banking', 'investments', 'all'] as const).map((s) => (
               <button
-                key={key}
+                key={s}
                 type="button"
                 onClick={() => {
-                  setScope(key);
+                  setScope(s);
                   setOffset(0);
                 }}
-                className={`min-h-9 rounded-lg px-3 text-xs font-semibold transition ${
-                  scope === key
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-600 hover:text-slate-900'
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize min-h-[36px] transition-colors ${
+                  scope === s ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                {label}
+                {s}
               </button>
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setAiModalOpen(true)}
-            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-indigo-200 bg-indigo-50 text-indigo-700 text-sm font-semibold hover:bg-indigo-100 shadow-2xs min-h-[44px]"
-          >
-            <Sparkles className="w-4 h-4" />
-            Auto-Categorize
-          </button>
+          {aiStatus.configured && (
+            <button
+              type="button"
+              onClick={() => setAiModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100 text-xs font-semibold min-h-[44px]"
+            >
+              <Sparkles className="w-4 h-4" />
+              AI Categorize
+              {aiStatus.uncategorizedCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-violet-600 text-white text-[10px] tabular-nums">
+                  {aiStatus.uncategorizedCount}
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"
-            onClick={() => setAddModalOpen(true)}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 shadow-xs min-h-[44px]"
+            onClick={() => setAddOpen(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white hover:bg-blue-700 text-sm font-semibold min-h-[44px] shadow-2xs"
           >
             <Plus className="w-4 h-4" />
-            Add Transaction
+            New Entry
           </button>
         </div>
       </div>
 
-      {/* Search + Filter Controls */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+      {/* Search & Filters Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
         <div className="flex flex-col sm:flex-row gap-2.5">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search payee, bank memo, category, account, notes..."
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setOffset(0);
+              }}
+              placeholder="Search description, account, memo, or symbol…"
               className="w-full pl-10 pr-9 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
             />
-            {searchInput && (
+            {q && (
               <button
                 type="button"
-                onClick={() => setSearchInput('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700"
+                onClick={() => {
+                  setQ('');
+                  setOffset(0);
+                }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600"
+                aria-label="Clear search"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -488,14 +478,14 @@ export function TransactionsPage({
                 setSort(e.target.value as NonNullable<TransactionQueryParams['sort']>);
                 setOffset(0);
               }}
-              aria-label="Sort transactions"
+              aria-label="Sort entries"
               className="px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-700 min-h-[44px]"
             >
               <option value="date_desc">Newest first</option>
               <option value="date_asc">Oldest first</option>
-              <option value="amount_asc">Largest spend</option>
-              <option value="amount_desc">Largest inflow</option>
-              <option value="payee_asc">Payee A–Z</option>
+              <option value="amount_asc">Largest credit</option>
+              <option value="amount_desc">Largest debit</option>
+              <option value="payee_asc">Description A–Z</option>
             </select>
           </div>
         </div>
@@ -533,37 +523,31 @@ export function TransactionsPage({
         {/* Expanded Filters */}
         {showFilters && (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100">
-            <select
+            <LedgerAccountSelect
+              accounts={accounts}
               value={accountId}
-              onChange={(e) => {
-                setAccountId(e.target.value);
+              onChange={(id) => {
+                setAccountId(id ? String(id) : '');
+                if (id) setScope('all');
                 setOffset(0);
               }}
+              placeholder="Register account (All)"
+              ariaLabel="Filter by register account"
               className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm min-h-[42px]"
-            >
-              <option value="">All accounts</option>
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={categoryId}
-              onChange={(e) => {
-                setCategoryId(e.target.value);
+            <LedgerAccountSelect
+              accounts={accounts}
+              value={offsetAccountId}
+              onChange={(id) => {
+                setOffsetAccountId(id ? String(id) : '');
+                if (id) setScope('all');
                 setOffset(0);
               }}
+              placeholder="Offset / Category (All)"
+              ariaLabel="Filter by offset account"
               className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-sm min-h-[42px]"
-            >
-              <option value="">All categories</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.fullName}
-                </option>
-              ))}
-            </select>
+            />
 
             <select
               value={tagId}
@@ -606,7 +590,7 @@ export function TransactionsPage({
         )}
       </div>
 
-      {/* Bulk Action Bar */}
+      {/* Sticky Bulk Action Bar */}
       {selectedIds.size > 0 && (
         <div className="sticky top-16 lg:top-4 z-20 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl p-3.5 shadow-lg flex flex-wrap items-center gap-2.5">
           <span className="text-sm font-semibold px-2 tabular-nums">
@@ -623,30 +607,22 @@ export function TransactionsPage({
           </button>
 
           <div className="flex items-center gap-1.5">
-            <select
-              value={bulkCategoryId}
-              onChange={(e) => setBulkCategoryId(e.target.value)}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white min-h-[38px]"
+            <LedgerAccountSelect
+              accounts={accounts}
+              value={bulkOffsetAccountId ?? ''}
+              onChange={setBulkOffsetAccountId}
+              placeholder="Assign offset account…"
+              excludeSystem
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white min-h-[38px] max-w-[210px]"
+            />
+            <button
+              type="button"
+              disabled={bulkBusy || !bulkOffsetAccountId}
+              onClick={() => handleBulkAction('set_offset_account')}
+              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-xs font-semibold min-h-[38px]"
             >
-              <option value="">Set category...</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.fullName}
-                </option>
-              ))}
-            </select>
-            {bulkCategoryId && (
-              <button
-                type="button"
-                disabled={bulkBusy}
-                onClick={() =>
-                  handleBulkAction('set_category', { categoryId: Number(bulkCategoryId) })
-                }
-                className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold min-h-[38px]"
-              >
-                Apply
-              </button>
-            )}
+              Apply
+            </button>
           </div>
 
           {tags.length > 0 && (
@@ -656,238 +632,229 @@ export function TransactionsPage({
                 onChange={(e) => setBulkTagId(e.target.value)}
                 className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-white min-h-[38px]"
               >
-                <option value="">Add tag...</option>
+                <option value="">Add tag…</option>
                 {tags.map((t) => (
                   <option key={t.id} value={t.id}>
                     #{t.name}
                   </option>
                 ))}
               </select>
-              {bulkTagId && (
-                <button
-                  type="button"
-                  disabled={bulkBusy}
-                  onClick={() => handleBulkAction('add_tag', { tagId: Number(bulkTagId) })}
-                  className="px-2.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold min-h-[38px]"
-                >
-                  Tag
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={bulkBusy || !bulkTagId}
+                onClick={() => handleBulkAction('add_tag')}
+                className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-xs font-semibold min-h-[38px]"
+              >
+                Tag
+              </button>
             </div>
           )}
 
           <button
             type="button"
             disabled={bulkBusy}
-            onClick={() => handleBulkAction('set_excluded', { isExcluded: true })}
-            className="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs font-medium min-h-[38px]"
-          >
-            Exclude
-          </button>
-
-          <button
-            type="button"
-            disabled={bulkBusy}
             onClick={() => handleBulkAction('delete')}
-            className="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-xs font-semibold flex items-center gap-1 min-h-[38px]"
+            className="ml-auto px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 text-xs font-semibold inline-flex items-center gap-1 min-h-[38px]"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Delete
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSelectedIds(new Set())}
-            className="ml-auto text-xs text-slate-400 hover:text-white px-2"
-          >
-            Clear
           </button>
         </div>
       )}
 
       {error && (
-        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
           {error}
         </div>
       )}
 
-      {/* Transactions Ledger Table */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+      {/* GnuCash-Style Register Table */}
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                 <th className="py-3 pl-4 pr-2 w-10">
                   <input
                     type="checkbox"
-                    checked={
-                      transactions.length > 0 && transactions.every((t) => selectedIds.has(t.id))
-                    }
-                    onChange={toggleSelectAllOnPage}
-                    aria-label="Select all on page"
-                    className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                    checked={entries.length > 0 && selectedIds.size === entries.length}
+                    onChange={toggleSelectAll}
+                    aria-label="Select all entries"
+                    className="w-4 h-4 rounded border-slate-300"
                   />
                 </th>
-                <th className="py-3 px-2 w-10 text-center" title="Reviewed">
-                  <CheckCircle2 className="w-4 h-4 mx-auto text-slate-400" />
-                </th>
-                <th className="py-3 px-3 whitespace-nowrap">Date</th>
-                <th className="py-3 px-3">Payee</th>
-                <th className="py-3 px-3 hidden md:table-cell">Category</th>
-                <th className="py-3 px-3 hidden xl:table-cell">Account</th>
-                <th className="py-3 pl-3 pr-5 text-right whitespace-nowrap">Amount</th>
+                <th className="py-3 px-2.5 whitespace-nowrap">Date</th>
+                <th className="py-3 px-2.5">Description</th>
+                {!focusAccount && <th className="py-3 px-2.5 hidden md:table-cell">Account</th>}
+                <th className="py-3 px-2.5">Transfer / Offset</th>
+                <th className="py-3 px-2.5 text-right whitespace-nowrap">{colLabels.debit}</th>
+                <th className="py-3 px-2.5 text-right whitespace-nowrap">{colLabels.credit}</th>
+                {focusAccount && (
+                  <th className="py-3 pr-4 pl-2.5 text-right whitespace-nowrap">Balance</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {loading && transactions.length === 0 ? (
+              {loading && entries.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
-                    Loading transactions...
+                  <td colSpan={focusAccount ? 7 : 7} className="py-12 text-center text-slate-400">
+                    Loading ledger…
                   </td>
                 </tr>
-              ) : transactions.length === 0 ? (
+              ) : entries.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
-                    No transactions match your current filters.
+                  <td colSpan={focusAccount ? 7 : 7} className="py-12 text-center text-slate-400">
+                    No journal entries match the current filters.
                   </td>
                 </tr>
               ) : (
-                transactions.map((tx) => {
-                  const selected = selectedIds.has(tx.id);
+                entries.map((entry) => {
+                  const isExpanded = expandedSplitIds.has(entry.id);
                   return (
                     <tr
-                      key={tx.id}
-                      onClick={() => openDrawer(tx)}
-                      className={`cursor-pointer transition-colors ${
-                        selected
-                          ? 'bg-blue-50/70'
-                          : tx.isExcluded
-                            ? 'bg-slate-50/40 hover:bg-slate-100/60'
-                            : 'hover:bg-slate-50'
-                      }`}
+                      key={entry.id}
+                      onClick={() => openDrawer(entry)}
+                      className="hover:bg-blue-50/40 cursor-pointer transition-colors group"
                     >
                       <td
-                        className="py-3 pl-4 pr-2"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleSelect(tx.id);
-                        }}
+                        className="py-3 pl-4 pr-2 align-top"
+                        onClick={(e) => e.stopPropagation()}
                       >
                         <input
                           type="checkbox"
-                          checked={selected}
-                          onChange={() => {}}
-                          aria-label={`Select ${tx.payee}`}
-                          className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                          checked={selectedIds.has(entry.id)}
+                          onChange={() => toggleSelect(entry.id)}
+                          aria-label={`Select ${entry.description}`}
+                          className="w-4 h-4 rounded border-slate-300 mt-0.5"
                         />
                       </td>
-
-                      <td className="py-3 px-2 text-center">
-                        <button
-                          type="button"
-                          onClick={(e) => handleQuickReview(tx, e)}
-                          title={tx.isReviewed ? 'Reviewed (tap to unmark)' : 'Mark reviewed'}
-                          className={`w-8 h-8 rounded-full inline-flex items-center justify-center transition-colors ${
-                            tx.isReviewed
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'border border-slate-300 text-transparent hover:border-emerald-400'
-                          }`}
-                        >
-                          <Check className="w-4 h-4" />
-                        </button>
+                      <td className="py-3 px-2.5 whitespace-nowrap text-slate-500 tabular-nums align-top text-xs sm:text-sm">
+                        {formatIsoDateShort(entry.date)}
                       </td>
-
-                      <td className="py-3 px-3 whitespace-nowrap text-xs font-medium text-slate-500 tabular-nums">
-                        {formatIsoDateShort(tx.date)}
-                      </td>
-
-                      <td className="py-3 px-3 min-w-[180px] max-w-[320px]">
+                      <td className="py-3 px-2.5 align-top min-w-[160px]">
                         <div className="flex items-center gap-1.5">
+                          {entry.isReviewed ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : (
+                            <span
+                              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                              title="Unreviewed"
+                            />
+                          )}
+                          <span className="font-medium text-slate-900 truncate max-w-[260px]">
+                            {entry.description}
+                          </span>
+                          {entry.isTransfer && (
+                            <ArrowLeftRight
+                              className="w-3.5 h-3.5 text-slate-400 shrink-0"
+                              aria-label="Account transfer"
+                            />
+                          )}
+                        </div>
+                        {!focusAccount && (
+                          <div className="md:hidden text-xs text-slate-500 mt-0.5">
+                            {entry.primaryAccountName}
+                          </div>
+                        )}
+                        {entry.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {entry.tags.map((t) => (
+                              <span
+                                key={t.id}
+                                className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium"
+                              >
+                                #{t.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Expanded inline splits preview */}
+                        {isExpanded && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-2 rounded-xl bg-slate-50 border border-slate-200 p-2 space-y-1 text-xs"
+                          >
+                            {entry.splits.map((sp) => (
+                              <div
+                                key={sp.id}
+                                className="flex items-center justify-between gap-3 py-0.5"
+                              >
+                                <span className="truncate text-slate-700 font-medium">
+                                  {sp.accountFullName}
+                                  {sp.memo ? (
+                                    <span className="text-slate-400 font-normal"> · {sp.memo}</span>
+                                  ) : null}
+                                </span>
+                                <span className="tabular-nums font-mono text-[11px] shrink-0 text-slate-600">
+                                  {sp.amountCents > 0
+                                    ? `Dr ${formatCents(sp.amountCents)}`
+                                    : `Cr ${formatCents(Math.abs(sp.amountCents))}`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+
+                      {!focusAccount && (
+                        <td className="py-3 px-2.5 hidden md:table-cell text-xs text-slate-600 align-top whitespace-nowrap">
+                          {entry.primaryAccountName}
+                        </td>
+                      )}
+
+                      <td className="py-3 px-2.5 align-top">
+                        {entry.isSplit ? (
+                          <button
+                            type="button"
+                            onClick={(e) => toggleExpandSplit(entry.id, e)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 hover:bg-indigo-100 text-xs font-semibold"
+                          >
+                            <GitFork className="w-3 h-3" />
+                            Split ({entry.splits.length})
+                            <ChevronDown
+                              className={`w-3 h-3 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+                        ) : (
                           <span
-                            className={`font-medium truncate ${
-                              tx.isExcluded ? 'text-slate-500' : 'text-slate-900'
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium max-w-[200px] truncate ${
+                              entry.isImbalanced
+                                ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                : entry.isTransfer
+                                  ? 'bg-slate-100 text-slate-700'
+                                  : 'bg-slate-100/80 text-slate-700'
                             }`}
                           >
-                            {tx.payee}
-                          </span>
-                          {tx.isTransfer && (
                             <span
-                              title={
-                                tx.transferPeer
-                                  ? `Linked to ${tx.transferPeer.accountName}`
-                                  : 'Transfer'
-                              }
-                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold shrink-0"
-                            >
-                              <ArrowLeftRight className="w-3 h-3" />
-                              {tx.transferPeer ? 'Paired' : 'Xfer'}
-                            </span>
-                          )}
-                          {tx.isExcluded && !tx.isTransfer && (
-                            <span
-                              title="Excluded from reports"
-                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold shrink-0"
-                            >
-                              <EyeOff className="w-3 h-3" />
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
-                          <span className="xl:hidden text-[11px] text-slate-400 truncate max-w-[160px]">
-                            {tx.accountName}
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: entry.offsetAccountColor ?? '#94a3b8' }}
+                            />
+                            <span className="truncate">{entry.offsetAccountName}</span>
                           </span>
-                          <span className="md:hidden text-[11px] font-medium text-slate-500">
-                            · {tx.categoryFullName ?? 'Uncategorized'}
-                          </span>
-                          {tx.tags.map((tag) => (
-                            <span
-                              key={tag.id}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 text-slate-700"
-                            >
-                              <span
-                                className="w-1.5 h-1.5 rounded-full"
-                                style={{ backgroundColor: tag.color }}
-                              />
-                              {tag.name}
-                            </span>
-                          ))}
-                        </div>
+                        )}
                       </td>
 
-                      <td
-                        className="py-3 px-3 hidden md:table-cell"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <select
-                          value={tx.categoryId ?? ''}
-                          onChange={(e) => handleInlineCategory(tx, e.target.value)}
-                          aria-label={`Category for ${tx.payee}`}
-                          className="max-w-[210px] text-xs font-medium px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 truncate"
+                      <td className="py-3 px-2.5 text-right tabular-nums font-medium align-top whitespace-nowrap text-emerald-700">
+                        {entry.debitCents > 0 ? formatCents(entry.debitCents) : ''}
+                      </td>
+                      <td className="py-3 px-2.5 text-right tabular-nums font-medium align-top whitespace-nowrap text-slate-900">
+                        {entry.creditCents > 0 ? formatCents(entry.creditCents) : ''}
+                      </td>
+
+                      {focusAccount && (
+                        <td
+                          className={`py-3 pr-4 pl-2.5 text-right tabular-nums text-xs font-semibold align-top whitespace-nowrap ${
+                            (entry.runningBalanceCents ?? 0) < 0
+                              ? 'text-rose-700'
+                              : 'text-slate-700'
+                          }`}
                         >
-                          <option value="">Uncategorized</option>
-                          {categories.map((cat) => (
-                            <option key={cat.id} value={cat.id}>
-                              {cat.fullName}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-
-                      <td className="py-3 px-3 hidden xl:table-cell text-xs text-slate-500 whitespace-nowrap">
-                        {tx.accountName}
-                      </td>
-
-                      <td
-                        className={`py-3 pl-3 pr-5 text-right font-semibold tabular-nums whitespace-nowrap ${
-                          tx.isExcluded
-                            ? 'text-slate-400'
-                            : tx.amountCents > 0
-                              ? 'text-emerald-600'
-                              : 'text-slate-900'
-                        }`}
-                      >
-                        {formatCents(tx.amountCents, { showPlus: tx.amountCents > 0 })}
-                      </td>
+                          {entry.runningBalanceCents !== null && entry.runningBalanceCents !== undefined
+                            ? formatCents(entry.runningBalanceCents)
+                            : '—'}
+                        </td>
+                      )}
                     </tr>
                   );
                 })
@@ -896,79 +863,81 @@ export function TransactionsPage({
           </table>
         </div>
 
-        {/* Pagination */}
-        {total > PAGE_SIZE && (
-          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs text-slate-600">
-            <span className="tabular-nums">
-              Showing {pageStart}–{pageEnd} of {total.toLocaleString()}
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={offset === 0}
-                onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-medium disabled:opacity-40 min-h-[38px]"
-              >
-                <ChevronLeft className="w-4 h-4" />
-                Prev
-              </button>
-              <button
-                type="button"
-                disabled={offset + PAGE_SIZE >= total}
-                onClick={() => setOffset((o) => o + PAGE_SIZE)}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-medium disabled:opacity-40 min-h-[38px]"
-              >
-                Next
-                <ChevronRight className="w-4 h-4" />
-              </button>
-            </div>
+        {/* Pagination Footer */}
+        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/60 flex items-center justify-between text-xs text-slate-600">
+          <span className="tabular-nums">
+            Showing {pageStart}–{pageEnd} of {total.toLocaleString()}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={offset === 0}
+              onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 min-h-[38px]"
+            >
+              <ChevronLeft className="w-4 h-4" />
+              Prev
+            </button>
+            <button
+              type="button"
+              disabled={offset + PAGE_SIZE >= total}
+              onClick={() => setOffset((o) => o + PAGE_SIZE)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 min-h-[38px]"
+            >
+              Next
+              <ChevronRight className="w-4 h-4" />
+            </button>
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Edit Slide-Over Drawer */}
+      {/* Modals & Drawers */}
       <TransactionDrawer
-        transaction={editingTx}
+        entry={editingEntry}
         accounts={accounts}
-        categories={categories}
         tags={tags}
         onClose={closeDrawer}
-        onUpdated={(updated) => {
-          setTransactions((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+        onUpdated={() => {
+          loadEntries();
+          loadAiStatus();
           onDataChanged();
         }}
-        onDeleted={(id) => {
-          setTransactions((prev) => prev.filter((t) => t.id !== id));
-          setTotal((n) => Math.max(0, n - 1));
+        onDeleted={() => {
+          loadEntries();
+          loadAiStatus();
           onDataChanged();
         }}
-        onCreateRuleFromTx={onCreateRuleFromTx}
+        onCreateRuleFromEntry={onCreateRuleFromEntry}
       />
 
-      {/* Add Manual Transaction Modal */}
       <AddTransactionModal
-        open={addModalOpen}
+        open={addOpen}
         accounts={accounts}
-        categories={categories}
-        onClose={() => setAddModalOpen(false)}
+        defaultAccountId={focusAccount?.id ?? null}
+        onClose={() => setAddOpen(false)}
         onCreated={() => {
-          loadTransactions();
+          loadEntries();
+          loadAiStatus();
           onDataChanged();
         }}
       />
 
-      {/* Gemini Auto-Categorize Modal */}
       <AiCategorizeModal
         open={aiModalOpen}
         accounts={accounts}
-        categories={categories}
-        defaultAccountId={accountId}
+        accountId={focusAccount?.id}
         onClose={() => setAiModalOpen(false)}
         onApplied={() => {
-          loadTransactions();
+          loadEntries();
+          loadAiStatus();
           onDataChanged();
         }}
       />
+
+      {/* Hidden icon reference to keep Check available if needed */}
+      <span className="hidden">
+        <Check />
+      </span>
     </div>
   );
 }

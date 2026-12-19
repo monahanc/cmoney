@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { getSystemLedgerAccounts } from '../db/database.js';
 
 function daysBetween(isoA: string, isoB: string): number {
   const a = Date.parse(`${isoA}T00:00:00Z`);
@@ -6,212 +7,119 @@ function daysBetween(isoA: string, isoB: string): number {
   return Math.abs(Math.round((a - b) / 86_400_000));
 }
 
+interface UnmatchedLeg {
+  entryId: number;
+  date: string;
+  description: string;
+  notes: string | null;
+  isReviewed: number;
+  bankSplitId: number;
+  imbalanceSplitId: number;
+  accountId: number;
+  accountSubtype: string;
+  amountCents: number;
+}
+
 /**
- * Automatically links unmatched opposite-sign transfer transactions across different
- * accounts when their absolute amounts are equal and their dates are within maxDayDiff days.
+ * Automatically merges opposite-sign, exact-amount balance-sheet entries whose offset is
+ * currently `Equity:Imbalance` (e.g., Checking CC payment outflow + Credit Card payment inflow,
+ * or Checking outflow + Brokerage deposit inflow) into a SINGLE balanced 2-split journal entry.
+ *
+ * Preserves BOTH splits' `dedup_hash`, `import_batch_id`, `import_source`, and investment
+ * metadata so re-importing either institution's CSV skips duplicates cleanly.
  */
-export function autoMatchTransfers(db: Database.Database, maxDayDiff = 3): number {
-  const candidates = db
+export function autoMergeTransfers(db: Database.Database, maxDayDiff = 3): number {
+  const sys = getSystemLedgerAccounts(db);
+
+  // Find all 2-split entries where one split is a real balance-sheet account and the other is Equity:Imbalance
+  const legs = db
     .prepare(
-      `SELECT t.id, t.account_id, t.date, t.amount_cents, t.is_transfer, c.kind AS category_kind
-       FROM transactions t
-       LEFT JOIN categories c ON c.id = t.category_id
-       WHERE t.transfer_pair_id IS NULL
-         AND t.amount_cents != 0
-         AND (t.is_transfer = 1 OR c.kind = 'transfer')
-       ORDER BY t.date ASC, t.id ASC`,
+      `
+      SELECT
+        e.id AS entryId,
+        e.date,
+        e.description,
+        e.notes,
+        e.is_reviewed AS isReviewed,
+        s_bank.id AS bankSplitId,
+        s_imb.id AS imbalanceSplitId,
+        s_bank.account_id AS accountId,
+        a_bank.subtype AS accountSubtype,
+        s_bank.amount_cents AS amountCents
+      FROM journal_entries e
+      JOIN splits s_bank ON s_bank.entry_id = e.id
+      JOIN ledger_accounts a_bank ON a_bank.id = s_bank.account_id
+      JOIN splits s_imb ON s_imb.entry_id = e.id AND s_imb.id != s_bank.id
+      WHERE a_bank.account_class IN ('asset', 'liability')
+        AND s_imb.account_id = ?
+        AND s_bank.amount_cents != 0
+        AND (SELECT COUNT(*) FROM splits sx WHERE sx.entry_id = e.id) = 2
+      ORDER BY e.date ASC, e.id ASC
+      `,
     )
-    .all() as {
-    id: number;
-    account_id: number;
-    date: string;
-    amount_cents: number;
-    is_transfer: number;
-    category_kind: string | null;
-  }[];
+    .all(sys.imbalanceId) as UnmatchedLeg[];
 
-  const outflows = candidates.filter((t) => t.amount_cents < 0);
-  const inflows = candidates.filter((t) => t.amount_cents > 0);
-  const usedInflows = new Set<number>();
+  const outflows = legs.filter((l) => l.amountCents < 0);
+  const inflows = legs.filter((l) => l.amountCents > 0);
+  const usedInflowEntries = new Set<number>();
 
-  const linkStmt = db.prepare(`
-    UPDATE transactions
-    SET transfer_pair_id = ?, is_transfer = 1, is_excluded = 1, updated_at = datetime('now')
+  let mergedCount = 0;
+
+  const deleteSplit = db.prepare(`DELETE FROM splits WHERE id = ?`);
+  const moveSplit = db.prepare(`UPDATE splits SET entry_id = ? WHERE id = ?`);
+  const copyTags = db.prepare(`
+    INSERT OR IGNORE INTO entry_tags (entry_id, tag_id)
+    SELECT ?, tag_id FROM entry_tags WHERE entry_id = ?
+  `);
+  const updateEntry = db.prepare(`
+    UPDATE journal_entries
+    SET date = ?, notes = ?, is_reviewed = ?, updated_at = datetime('now')
     WHERE id = ?
   `);
-
-  let matchedPairs = 0;
+  const deleteEntry = db.prepare(`DELETE FROM journal_entries WHERE id = ?`);
 
   const run = db.transaction(() => {
-    for (const outTx of outflows) {
-      const targetAmount = Math.abs(outTx.amount_cents);
-      let bestMatch: (typeof inflows)[number] | null = null;
+    for (const outLeg of outflows) {
+      const targetAmount = Math.abs(outLeg.amountCents);
+      let best: UnmatchedLeg | null = null;
       let bestDiff = Infinity;
 
-      for (const inTx of inflows) {
-        if (usedInflows.has(inTx.id)) continue;
-        if (inTx.account_id === outTx.account_id) continue;
-        if (inTx.amount_cents !== targetAmount) continue;
-        const diff = daysBetween(outTx.date, inTx.date);
+      for (const inLeg of inflows) {
+        if (usedInflowEntries.has(inLeg.entryId)) continue;
+        if (inLeg.accountId === outLeg.accountId) continue;
+        if (inLeg.amountCents !== targetAmount) continue;
+        const diff = daysBetween(outLeg.date, inLeg.date);
         if (diff <= maxDayDiff && diff < bestDiff) {
           bestDiff = diff;
-          bestMatch = inTx;
+          best = inLeg;
         }
       }
 
-      if (bestMatch) {
-        usedInflows.add(bestMatch.id);
-        linkStmt.run(bestMatch.id, outTx.id);
-        linkStmt.run(outTx.id, bestMatch.id);
-        matchedPairs++;
-      }
-    }
+      if (!best) continue;
+      usedInflowEntries.add(best.entryId);
 
-    // Pass 2: Link unmatched investment deposits/withdrawals to opposite-sign banking transactions
-    // (e.g. Checking "Natl Fin Svc Llc" outflow <-> U.S. Bancorp Advisors "Deposit" inflow)
-    const invTransferCat = db
-      .prepare(`SELECT id FROM categories WHERE full_name = 'Transfer:Investment Transfer'`)
-      .get() as { id: number } | undefined;
+      // Merge `best` into `outLeg.entryId`:
+      // 1. Delete `outLeg`'s imbalance split
+      // 2. Move `best`'s real bank split onto `outLeg.entryId` (keeping its dedup_hash & import metadata!)
+      // 3. Copy any tags from `best.entryId` onto `outLeg.entryId`
+      // 4. Delete `best.entryId` (cascading `best`'s imbalance split)
+      deleteSplit.run(outLeg.imbalanceSplitId);
+      moveSplit.run(outLeg.entryId, best.bankSplitId);
+      copyTags.run(outLeg.entryId, best.entryId);
 
-    const invTransfers = db
-      .prepare(
-        `SELECT t.id, t.account_id, t.date, t.amount_cents
-         FROM transactions t
-         JOIN accounts a ON a.id = t.account_id
-         WHERE a.account_type = 'investment'
-           AND t.transfer_pair_id IS NULL
-           AND t.is_transfer = 1
-           AND t.amount_cents != 0
-         ORDER BY t.date ASC, t.id ASC`,
-      )
-      .all() as Array<{ id: number; account_id: number; date: string; amount_cents: number }>;
+      const earlierDate = outLeg.date <= best.date ? outLeg.date : best.date;
+      const mergedNotes = [outLeg.notes, best.notes].filter(Boolean).join(' · ') || null;
+      const mergedReviewed = outLeg.isReviewed || best.isReviewed ? 1 : 0;
+      updateEntry.run(earlierDate, mergedNotes, mergedReviewed, outLeg.entryId);
+      deleteEntry.run(best.entryId);
 
-    const bankCandidates = db
-      .prepare(
-        `SELECT t.id, t.account_id, t.date, t.amount_cents, c.full_name AS category_full_name
-         FROM transactions t
-         JOIN accounts a ON a.id = t.account_id
-         LEFT JOIN categories c ON c.id = t.category_id
-         WHERE a.account_type != 'investment'
-           AND t.transfer_pair_id IS NULL
-           AND t.amount_cents != 0
-         ORDER BY t.date ASC, t.id ASC`,
-      )
-      .all() as Array<{
-      id: number;
-      account_id: number;
-      date: string;
-      amount_cents: number;
-      category_full_name: string | null;
-    }>;
-
-    const usedBankIds = new Set<number>();
-    const linkBankWithCat = db.prepare(`
-      UPDATE transactions
-      SET transfer_pair_id = ?,
-          is_transfer = 1,
-          is_excluded = 1,
-          category_id = COALESCE(?, category_id),
-          updated_at = datetime('now')
-      WHERE id = ?
-    `);
-
-    for (const invTx of invTransfers) {
-      let bestBank: (typeof bankCandidates)[number] | null = null;
-      let bestDiff = Infinity;
-
-      for (const bTx of bankCandidates) {
-        if (usedBankIds.has(bTx.id)) continue;
-        if (bTx.amount_cents !== -invTx.amount_cents) continue;
-        const diff = daysBetween(invTx.date, bTx.date);
-        if (diff <= maxDayDiff && diff < bestDiff) {
-          bestDiff = diff;
-          bestBank = bTx;
-        }
-      }
-
-      if (bestBank) {
-        usedBankIds.add(bestBank.id);
-        const shouldSetCat =
-          !bestBank.category_full_name ||
-          bestBank.category_full_name === 'Uncategorized' ||
-          bestBank.category_full_name === 'Personal Income';
-        linkStmt.run(bestBank.id, invTx.id);
-        linkBankWithCat.run(
-          invTx.id,
-          shouldSetCat && invTransferCat ? invTransferCat.id : null,
-          bestBank.id,
-        );
-        matchedPairs++;
-      }
+      mergedCount++;
     }
   });
 
   run();
-  return matchedPairs;
+  return mergedCount;
 }
 
-export const matchTransfers = autoMatchTransfers;
-
-export function linkTransferPair(
-  db: Database.Database,
-  txIdA: number,
-  txIdB: number,
-): void {
-  if (txIdA === txIdB) {
-    throw new Error('Cannot link a transaction to itself.');
-  }
-
-  const run = db.transaction(() => {
-    const a = db
-      .prepare('SELECT id, account_id, transfer_pair_id FROM transactions WHERE id = ?')
-      .get(txIdA) as { id: number; account_id: number; transfer_pair_id: number | null } | undefined;
-    const b = db
-      .prepare('SELECT id, account_id, transfer_pair_id FROM transactions WHERE id = ?')
-      .get(txIdB) as { id: number; account_id: number; transfer_pair_id: number | null } | undefined;
-
-    if (!a || !b) {
-      throw new Error('One or both transactions were not found.');
-    }
-
-    // Clear any prior links first
-    if (a.transfer_pair_id) {
-      db.prepare('UPDATE transactions SET transfer_pair_id = NULL WHERE id = ?').run(
-        a.transfer_pair_id,
-      );
-    }
-    if (b.transfer_pair_id) {
-      db.prepare('UPDATE transactions SET transfer_pair_id = NULL WHERE id = ?').run(
-        b.transfer_pair_id,
-      );
-    }
-
-    const linkStmt = db.prepare(`
-      UPDATE transactions
-      SET transfer_pair_id = ?, is_transfer = 1, is_excluded = 1, updated_at = datetime('now')
-      WHERE id = ?
-    `);
-    linkStmt.run(b.id, a.id);
-    linkStmt.run(a.id, b.id);
-  });
-
-  run();
-}
-
-export function unlinkTransferPair(db: Database.Database, txId: number): void {
-  const run = db.transaction(() => {
-    const row = db
-      .prepare('SELECT transfer_pair_id FROM transactions WHERE id = ?')
-      .get(txId) as { transfer_pair_id: number | null } | undefined;
-    if (!row) return;
-    db.prepare(`UPDATE transactions SET transfer_pair_id = NULL, updated_at = datetime('now') WHERE id = ?`).run(
-      txId,
-    );
-    if (row.transfer_pair_id) {
-      db.prepare(`UPDATE transactions SET transfer_pair_id = NULL, updated_at = datetime('now') WHERE id = ?`).run(
-        row.transfer_pair_id,
-      );
-    }
-  });
-  run();
-}
+export const matchTransfers = autoMergeTransfers;
+export const autoMatchTransfers = autoMergeTransfers;

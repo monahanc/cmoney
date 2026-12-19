@@ -1,131 +1,185 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
-  CreditCard,
-  Eye,
-  EyeOff,
-  Landmark,
+  ChevronDown,
+  ChevronRight,
   Pencil,
-  PiggyBank,
   Plus,
   Scale,
-  TrendingUp,
-  Wallet,
+  Tag,
+  Trash2,
   X,
 } from 'lucide-react';
 import { formatCents, parseAmountToCents } from '@shared/format';
-import type { AccountDto, AccountType } from '@shared/types';
+import type {
+  LedgerAccountClass,
+  LedgerAccountDto,
+  LedgerAccountSubtype,
+  TagDto,
+} from '@shared/types';
 import { api } from '../lib/api';
 
 interface AccountsPageProps {
-  accounts: AccountDto[];
+  accounts: LedgerAccountDto[];
+  tags: TagDto[];
   onRefresh: () => void;
   onSelectAccount: (accountId: number) => void;
+  onSelectTag: (tagId: number) => void;
 }
 
-const ACCOUNT_TYPES: Array<{ value: AccountType; label: string }> = [
-  { value: 'checking', label: 'Checking' },
-  { value: 'savings', label: 'Savings' },
-  { value: 'credit_card', label: 'Credit Card' },
-  { value: 'investment', label: 'Investment' },
-  { value: 'cash', label: 'Cash' },
-  { value: 'loan', label: 'Loan' },
-  { value: 'other', label: 'Other' },
-];
+type ViewFilter = 'all' | 'balance_sheet' | 'income_expense' | 'tags';
 
-function iconFor(type: AccountType) {
-  switch (type) {
-    case 'checking':
-      return <Landmark className="h-4 w-4 text-blue-600" />;
-    case 'savings':
-      return <PiggyBank className="h-4 w-4 text-emerald-600" />;
-    case 'credit_card':
-      return <CreditCard className="h-4 w-4 text-violet-600" />;
-    case 'investment':
-      return <TrendingUp className="h-4 w-4 text-teal-600" />;
-    default:
-      return <Wallet className="h-4 w-4 text-slate-600" />;
-  }
-}
+const CLASS_META: Record<
+  LedgerAccountClass,
+  { title: string; subtitle: string; badgeClass: string; defaultSubtype: LedgerAccountSubtype }
+> = {
+  asset: {
+    title: 'Assets',
+    subtitle: 'Checking, savings, investments, cash & reimbursable receivables',
+    badgeClass: 'bg-blue-50 text-blue-700',
+    defaultSubtype: 'checking',
+  },
+  liability: {
+    title: 'Liabilities',
+    subtitle: 'Credit cards & loans',
+    badgeClass: 'bg-rose-50 text-rose-700',
+    defaultSubtype: 'credit_card',
+  },
+  income: {
+    title: 'Income',
+    subtitle: 'Paychecks, interest, dividends & other earnings',
+    badgeClass: 'bg-emerald-50 text-emerald-700',
+    defaultSubtype: 'income',
+  },
+  expense: {
+    title: 'Expenses',
+    subtitle: 'Spending categories (net of refunds & reimbursements)',
+    badgeClass: 'bg-amber-50 text-amber-800',
+    defaultSubtype: 'expense',
+  },
+  equity: {
+    title: 'Equity',
+    subtitle: 'Opening balances, investment trades & imbalanced entries',
+    badgeClass: 'bg-slate-100 text-slate-700',
+    defaultSubtype: 'other',
+  },
+};
 
-export function AccountsPage({ accounts, onRefresh, onSelectAccount }: AccountsPageProps) {
-  const [matching, setMatching] = useState(false);
-  const [matchBanner, setMatchBanner] = useState<string | null>(null);
-  const [showHidden, setShowHidden] = useState(false);
+const SUBTYPES_BY_CLASS: Record<LedgerAccountClass, LedgerAccountSubtype[]> = {
+  asset: ['checking', 'savings', 'investment', 'receivable', 'cash', 'other'],
+  liability: ['credit_card', 'loan', 'other'],
+  income: ['income'],
+  expense: ['expense'],
+  equity: ['opening_balances', 'imbalance', 'investment_trade', 'other'],
+};
 
-  const [editing, setEditing] = useState<AccountDto | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [calibrating, setCalibrating] = useState<AccountDto | null>(null);
-  const [calibrateInput, setCalibrateInput] = useState('');
-
-  const [formName, setFormName] = useState('');
-  const [formInstitution, setFormInstitution] = useState('');
-  const [formType, setFormType] = useState<AccountType>('checking');
-  const [formMask, setFormMask] = useState('');
-  const [formNotes, setFormNotes] = useState('');
-  const [saving, setSaving] = useState(false);
+export function AccountsPage({
+  accounts,
+  tags,
+  onRefresh,
+  onSelectAccount,
+  onSelectTag,
+}: AccountsPageProps) {
+  const [view, setView] = useState<ViewFilter>('all');
+  const [collapsedClasses, setCollapsedClasses] = useState<Set<LedgerAccountClass>>(new Set());
+  const [matchingBusy, setMatchingBusy] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const visibleAccounts = showHidden ? accounts : accounts.filter((a) => !a.isHidden);
+  // Add / Edit Account Modal
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingAcc, setEditingAcc] = useState<LedgerAccountDto | null>(null);
+  const [formName, setFormName] = useState('');
+  const [formClass, setFormClass] = useState<LedgerAccountClass>('expense');
+  const [formSubtype, setFormSubtype] = useState<LedgerAccountSubtype>('expense');
+  const [formParentId, setFormParentId] = useState<string>('');
+  const [formInstitution, setFormInstitution] = useState('');
+  const [formMask, setFormMask] = useState('');
+  const [formOpening, setFormOpening] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const assetsCents = accounts
-    .filter(
-      (a) => !a.isHidden && ['checking', 'savings', 'investment', 'cash'].includes(a.accountType),
-    )
-    .reduce((sum, a) => sum + a.balanceCents, 0);
+  // Balance calibration modal
+  const [calibrateAcc, setCalibrateAcc] = useState<LedgerAccountDto | null>(null);
+  const [calibrateInput, setCalibrateInput] = useState('');
 
-  const liabilitiesCents = accounts
-    .filter((a) => !a.isHidden && ['credit_card', 'loan'].includes(a.accountType))
-    .reduce((sum, a) => sum + a.balanceCents, 0);
+  // New tag input
+  const [newTagName, setNewTagName] = useState('');
 
-  const netWorthCents = assetsCents + liabilitiesCents;
+  const visibleClasses: LedgerAccountClass[] = useMemo(() => {
+    if (view === 'balance_sheet') return ['asset', 'liability'];
+    if (view === 'income_expense') return ['income', 'expense'];
+    return ['asset', 'liability', 'income', 'expense', 'equity'];
+  }, [view]);
 
-  const openEdit = (acc: AccountDto) => {
-    setEditing(acc);
-    setCreating(false);
-    setFormName(acc.name);
-    setFormInstitution(acc.institution ?? '');
-    setFormType(acc.accountType);
-    setFormMask(acc.mask ?? '');
-    setFormNotes(acc.notes ?? '');
+  const summary = useMemo(() => {
+    let assets = 0;
+    let liabilities = 0;
+    let imbalance = 0;
+    for (const a of accounts) {
+      if (a.accountClass === 'asset') assets += a.balanceCents;
+      else if (a.accountClass === 'liability') liabilities += a.balanceCents;
+      else if (a.subtype === 'imbalance') imbalance += a.balanceCents;
+    }
+    return { assets, liabilities, netWorth: assets + liabilities, imbalance };
+  }, [accounts]);
+
+  const openCreateModal = (presetClass: LedgerAccountClass = 'expense') => {
+    setEditingAcc(null);
+    setFormName('');
+    setFormClass(presetClass);
+    setFormSubtype(CLASS_META[presetClass].defaultSubtype);
+    setFormParentId('');
+    setFormInstitution('');
+    setFormMask('');
+    setFormOpening('');
     setError(null);
+    setModalOpen(true);
   };
 
-  const openCreate = () => {
-    setEditing(null);
-    setCreating(true);
-    setFormName('');
-    setFormInstitution('');
-    setFormType('checking');
-    setFormMask('');
-    setFormNotes('');
+  const openEditModal = (acc: LedgerAccountDto, ev: React.MouseEvent) => {
+    ev.stopPropagation();
+    setEditingAcc(acc);
+    setFormName(acc.name);
+    setFormClass(acc.accountClass);
+    setFormSubtype(acc.subtype);
+    setFormParentId(acc.parentId ? String(acc.parentId) : '');
+    setFormInstitution(acc.institution ?? '');
+    setFormMask(acc.mask ?? '');
+    setFormOpening('');
     setError(null);
+    setModalOpen(true);
   };
 
   const handleSaveAccount = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
     setError(null);
+    setSaving(true);
     try {
-      if (editing) {
-        await api.updateAccount(editing.id, {
+      if (editingAcc) {
+        await api.updateAccount(editingAcc.id, {
           name: formName.trim(),
+          parentId: formParentId ? Number(formParentId) : null,
+          accountClass: formClass,
+          subtype: formSubtype,
           institution: formInstitution.trim() || null,
-          accountType: formType,
           mask: formMask.trim() || null,
-          notes: formNotes.trim() || null,
         });
       } else {
+        let openingCents = 0;
+        if (formOpening.trim()) {
+          openingCents = parseAmountToCents(formOpening.trim());
+        }
         await api.createAccount({
           name: formName.trim(),
+          parentId: formParentId ? Number(formParentId) : null,
+          accountClass: formClass,
+          subtype: formSubtype,
           institution: formInstitution.trim() || null,
-          accountType: formType,
           mask: formMask.trim() || null,
-          notes: formNotes.trim() || null,
+          openingBalanceCents: openingCents,
         });
       }
-      setEditing(null);
-      setCreating(false);
+      setModalOpen(false);
       onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save account');
@@ -134,247 +188,363 @@ export function AccountsPage({ accounts, onRefresh, onSelectAccount }: AccountsP
     }
   };
 
-  const handleCalibrate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!calibrating) return;
+  const handleDeleteAccount = async (acc: LedgerAccountDto, ev: React.MouseEvent) => {
+    ev.stopPropagation();
+    if (!confirm(`Delete account "${acc.fullName}"?`)) return;
     setError(null);
-    let desiredCents: number;
     try {
-      desiredCents = parseAmountToCents(calibrateInput);
-    } catch {
-      setError('Enter a valid balance (e.g. 5420.18 or -1240.50 for a credit card owed balance).');
-      return;
-    }
-    setSaving(true);
-    try {
-      await api.calibrateAccountBalance(calibrating.id, desiredCents);
-      setCalibrating(null);
+      await api.deleteAccount(acc.id);
       onRefresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Calibration failed');
-    } finally {
-      setSaving(false);
+      setError(err instanceof Error ? err.message : 'Failed to delete account');
     }
   };
 
-  const handleToggleHidden = async (acc: AccountDto) => {
-    await api.updateAccount(acc.id, { isHidden: !acc.isHidden });
+  const handleCalibrateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!calibrateAcc) return;
+    setError(null);
+    try {
+      const targetCents = parseAmountToCents(calibrateInput.trim());
+      await api.calibrateAccountBalance(calibrateAcc.id, targetCents);
+      setCalibrateAcc(null);
+      setCalibrateInput('');
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid balance amount');
+    }
+  };
+
+  const handleAutoMergeTransfers = async () => {
+    setMatchingBusy(true);
+    setStatusBanner(null);
+    setError(null);
+    try {
+      const res = await api.autoMatchTransfers();
+      setStatusBanner(
+        res.matchedPairs > 0
+          ? `Merged ${res.matchedPairs} matching transfer ${res.matchedPairs === 1 ? 'pair' : 'pairs'} into balanced 2-split entries.`
+          : 'No unmatched opposite-sign transfers found to merge.',
+      );
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to merge transfers');
+    } finally {
+      setMatchingBusy(false);
+    }
+  };
+
+  const handleCreateTag = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTagName.trim()) return;
+    try {
+      await api.createTag({ name: newTagName.trim() });
+      setNewTagName('');
+      onRefresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create tag');
+    }
+  };
+
+  const handleDeleteTag = async (tag: TagDto) => {
+    if (!confirm(`Delete tag "#${tag.name}"?`)) return;
+    await api.deleteTag(tag.id);
     onRefresh();
   };
 
-  const handleAutoMatch = async () => {
-    setMatching(true);
-    setMatchBanner(null);
-    try {
-      const res = await api.autoMatchTransfers();
-      setMatchBanner(
-        res.matchedPairs > 0
-          ? `Linked ${res.matchedPairs} new cross-account transfer pair${res.matchedPairs === 1 ? '' : 's'}.`
-          : 'All eligible cross-account transfers are already matched.',
-      );
-      onRefresh();
-    } finally {
-      setMatching(false);
-    }
+  const toggleCollapse = (cls: LedgerAccountClass) => {
+    setCollapsedClasses((prev) => {
+      const next = new Set(prev);
+      if (next.has(cls)) next.delete(cls);
+      else next.add(cls);
+      return next;
+    });
   };
 
-  // Group accounts by type
-  const grouped = ACCOUNT_TYPES.map((t) => ({
-    ...t,
-    items: visibleAccounts.filter((a) => a.accountType === t.value),
-  })).filter((g) => g.items.length > 0);
+  const formatClassBalance = (cls: LedgerAccountClass, rawCents: number): string => {
+    // Display Income as positive earned, Expense as positive spent, Assets/Liabilities/Equity signed
+    if (cls === 'income') return formatCents(-rawCents);
+    return formatCents(rawCents);
+  };
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Accounts</h1>
-          <p className="text-sm text-slate-500">
-            Track balances across checking, savings, credit cards, and calibrate starting anchors.
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">Chart of Accounts</h1>
+          <p className="text-sm text-slate-500 mt-0.5">
+            Unified double-entry accounts — tap any account to open its register.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={matching}
-            onClick={handleAutoMatch}
-            className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            disabled={matchingBusy}
+            onClick={handleAutoMergeTransfers}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold min-h-[44px]"
           >
-            <ArrowLeftRight className="h-4 w-4" />
-            {matching ? 'Matching...' : 'Auto-Match Transfers'}
+            <ArrowLeftRight className="w-4 h-4" />
+            {matchingBusy ? 'Merging…' : 'Merge Transfers'}
           </button>
           <button
             type="button"
-            onClick={openCreate}
-            className="flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800"
+            onClick={() => openCreateModal(view === 'balance_sheet' ? 'asset' : 'expense')}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 text-white hover:bg-blue-700 text-sm font-semibold min-h-[44px]"
           >
-            <Plus className="h-4 w-4" />
-            Add Account
+            <Plus className="w-4 h-4" />
+            New Account
           </button>
         </div>
       </div>
 
-      {matchBanner && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {matchBanner}
+      {/* Net Worth Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+          <div className="text-xs font-medium text-slate-500">Total Assets</div>
+          <div className="text-xl font-bold text-slate-900 mt-1 tabular-nums">
+            {formatCents(summary.assets)}
+          </div>
         </div>
-      )}
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+          <div className="text-xs font-medium text-slate-500">Total Liabilities</div>
+          <div className="text-xl font-bold text-rose-700 mt-1 tabular-nums">
+            {formatCents(summary.liabilities)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+          <div className="text-xs font-medium text-slate-500">Net Worth</div>
+          <div className="text-xl font-bold text-emerald-700 mt-1 tabular-nums">
+            {formatCents(summary.netWorth)}
+          </div>
+        </div>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs">
+          <div className="text-xs font-medium text-slate-500">Equity:Imbalance</div>
+          <div className="text-xl font-bold text-amber-700 mt-1 tabular-nums">
+            {formatCents(summary.imbalance)}
+          </div>
+        </div>
+      </div>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Cash &amp; Assets
-          </span>
-          <p className="tabular-nums mt-2 text-2xl font-bold text-emerald-700">
-            {formatCents(assetsCents)}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Credit Cards &amp; Loans
-          </span>
-          <p className="tabular-nums mt-2 text-2xl font-bold text-slate-900">
-            {formatCents(liabilitiesCents)}
-          </p>
-        </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs">
-          <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            Net Ledger Balance
-          </span>
-          <p
-            className={`tabular-nums mt-2 text-2xl font-bold ${
-              netWorthCents >= 0 ? 'text-emerald-700' : 'text-rose-600'
+      {/* Filter Tabs */}
+      <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 shadow-2xs">
+        {(
+          [
+            ['all', 'All Accounts'],
+            ['balance_sheet', 'Balance Sheet'],
+            ['income_expense', 'Income & Expenses'],
+            ['tags', `Tags (${tags.length})`],
+          ] as Array<[ViewFilter, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setView(id)}
+            className={`px-3.5 py-2 rounded-lg text-xs font-semibold min-h-[40px] transition-colors ${
+              view === id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            {formatCents(netWorthCents)}
-          </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Use “Calibrate” on each account to set its exact current bank balance.
-          </p>
-        </div>
+            {label}
+          </button>
+        ))}
       </div>
 
-      {/* Show Hidden Toggle */}
-      {accounts.some((a) => a.isHidden) && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => setShowHidden((v) => !v)}
-            className="text-xs font-medium text-slate-500 hover:text-slate-900"
-          >
-            {showHidden ? 'Hide archived accounts' : 'Show hidden accounts'}
-          </button>
+      {statusBanner && (
+        <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-sm text-emerald-800">
+          {statusBanner}
+        </div>
+      )}
+      {error && (
+        <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
+          {error}
         </div>
       )}
 
-      {/* Grouped Account Lists */}
-      {grouped.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">
-          No accounts yet. Import a Simplifi CSV or click “Add Account”.
+      {view === 'tags' ? (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4">
+          <form onSubmit={handleCreateTag} className="flex gap-2">
+            <input
+              type="text"
+              placeholder="New tag name (e.g. japan-trip, reimbursable)"
+              value={newTagName}
+              onChange={(e) => setNewTagName(e.target.value)}
+              className="flex-1 px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-semibold min-h-[44px]"
+            >
+              Add Tag
+            </button>
+          </form>
+
+          {tags.length === 0 ? (
+            <p className="text-sm text-slate-400 text-center py-6">No tags created yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {tags.map((tag) => (
+                <div
+                  key={tag.id}
+                  className="py-3 flex items-center justify-between gap-3 hover:bg-slate-50 px-2 rounded-xl"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onSelectTag(tag.id)}
+                    className="flex items-center gap-2 text-sm font-medium text-slate-900 min-h-[40px]"
+                  >
+                    <Tag className="w-4 h-4 text-blue-600" />
+                    <span>#{tag.name}</span>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      ({tag.transactionCount ?? 0} entries)
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteTag(tag)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 min-w-[40px] min-h-[40px] flex items-center justify-center"
+                    aria-label={`Delete tag ${tag.name}`}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       ) : (
-        <div className="space-y-6">
-          {grouped.map((group) => {
-            const subtotal = group.items.reduce((s, a) => s + a.balanceCents, 0);
+        <div className="space-y-4">
+          {visibleClasses.map((cls) => {
+            const items = accounts
+              .filter((a) => a.accountClass === cls && !a.isHidden)
+              .sort((a, b) => a.fullName.localeCompare(b.fullName));
+            const groupTotal = items.reduce((acc, a) => acc + a.balanceCents, 0);
+            const collapsed = collapsedClasses.has(cls);
+            const meta = CLASS_META[cls];
+
             return (
-              <section key={group.value} className="space-y-2.5">
-                <div className="flex items-center justify-between px-1">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    {group.label} ({group.items.length})
-                  </h2>
-                  <span className="tabular-nums text-xs font-semibold text-slate-600">
-                    {formatCents(subtotal)}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                  {group.items.map((acc) => (
-                    <div
-                      key={acc.id}
-                      className={`rounded-2xl border bg-white p-4 shadow-2xs transition ${
-                        acc.isHidden ? 'border-slate-200/70 opacity-60' : 'border-slate-200'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <button
-                          type="button"
-                          onClick={() => onSelectAccount(acc.id)}
-                          className="flex min-w-0 items-center gap-3 text-left"
-                        >
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-50 ring-1 ring-slate-200">
-                            {iconFor(acc.accountType)}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="truncate text-base font-semibold text-slate-900 hover:text-blue-600">
-                              {acc.name}
-                            </p>
-                            <p className="text-xs text-slate-500">
-                              {[acc.institution, acc.mask ? `••${acc.mask}` : null]
-                                .filter(Boolean)
-                                .join(' · ') || group.label}
-                              {' · '}
-                              {acc.transactionCount.toLocaleString()} txns
-                            </p>
-                          </div>
-                        </button>
-                        <div className="text-right">
-                          <p
-                            className={`tabular-nums text-lg font-bold ${
-                              acc.balanceCents < 0 ? 'text-slate-900' : 'text-emerald-700'
-                            }`}
-                          >
-                            {formatCents(acc.balanceCents)}
-                          </p>
-                          {acc.lastTransactionDate && (
-                            <p className="text-[11px] text-slate-400">
-                              Last {acc.lastTransactionDate}
-                            </p>
-                          )}
-                        </div>
+              <section
+                key={cls}
+                className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden"
+              >
+                <div
+                  onClick={() => toggleCollapse(cls)}
+                  className="px-5 py-3.5 bg-slate-50/80 border-b border-slate-200 flex items-center justify-between gap-3 cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {collapsed ? (
+                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-base font-semibold text-slate-900">{meta.title}</h2>
+                        <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${meta.badgeClass}`}>
+                          {items.length}
+                        </span>
                       </div>
-
-                      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setCalibrating(acc);
-                            setCalibrateInput((acc.balanceCents / 100).toFixed(2));
-                            setError(null);
-                          }}
-                          className="flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          <Scale className="h-3.5 w-3.5" />
-                          Calibrate Balance
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(acc)}
-                          className="flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleHidden(acc)}
-                          className="ml-auto flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-xs text-slate-500 hover:bg-slate-100"
-                        >
-                          {acc.isHidden ? (
-                            <>
-                              <Eye className="h-3.5 w-3.5" /> Show
-                            </>
-                          ) : (
-                            <>
-                              <EyeOff className="h-3.5 w-3.5" /> Hide
-                            </>
-                          )}
-                        </button>
-                      </div>
+                      <p className="text-xs text-slate-500 truncate">{meta.subtitle}</p>
                     </div>
-                  ))}
+                  </div>
+                  <div className="text-right tabular-nums font-bold text-slate-900 shrink-0">
+                    {formatClassBalance(cls, groupTotal)}
+                  </div>
                 </div>
+
+                {!collapsed && (
+                  <div className="divide-y divide-slate-100">
+                    {items.length === 0 ? (
+                      <div className="px-5 py-6 text-sm text-slate-400 text-center">
+                        No {meta.title.toLowerCase()} accounts yet.
+                      </div>
+                    ) : (
+                      items.map((acc) => {
+                        const depth = acc.fullName.split(':').length - 1;
+                        return (
+                          <div
+                            key={acc.id}
+                            onClick={() => onSelectAccount(acc.id)}
+                            className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-blue-50/40 cursor-pointer transition-colors"
+                          >
+                            <div
+                              className="flex items-center gap-2.5 min-w-0"
+                              style={{ paddingLeft: `${Math.min(depth, 3) * 16}px` }}
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full shrink-0"
+                                style={{ backgroundColor: acc.color }}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-medium text-slate-900 truncate">
+                                  {acc.fullName}
+                                  {acc.mask ? (
+                                    <span className="ml-1.5 text-xs text-slate-400 font-mono">
+                                      ••{acc.mask}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="text-xs text-slate-500 tabular-nums">
+                                  {acc.subtype.replace(/_/g, ' ')} · {acc.splitCount.toLocaleString()}{' '}
+                                  {acc.splitCount === 1 ? 'split' : 'splits'}
+                                  {acc.lastEntryDate ? ` · last ${acc.lastEntryDate}` : ''}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`tabular-nums text-sm font-semibold ${
+                                  acc.accountClass === 'liability' && acc.balanceCents < 0
+                                    ? 'text-rose-700'
+                                    : 'text-slate-900'
+                                }`}
+                              >
+                                {formatClassBalance(cls, acc.balanceCents)}
+                              </span>
+
+                              {(acc.accountClass === 'asset' || acc.accountClass === 'liability') && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setCalibrateAcc(acc);
+                                    setCalibrateInput((acc.balanceCents / 100).toFixed(2));
+                                  }}
+                                  title="Calibrate balance"
+                                  className="p-2 rounded-lg text-slate-400 hover:text-blue-600 hover:bg-blue-50 min-w-[38px] min-h-[38px] flex items-center justify-center"
+                                >
+                                  <Scale className="w-4 h-4" />
+                                </button>
+                              )}
+
+                              {!acc.isSystem && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => openEditModal(acc, e)}
+                                    title="Edit account"
+                                    className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 min-w-[38px] min-h-[38px] flex items-center justify-center"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleDeleteAccount(acc, e)}
+                                    title="Delete account"
+                                    className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 min-w-[38px] min-h-[38px] flex items-center justify-center"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </section>
             );
           })}
@@ -382,112 +552,156 @@ export function AccountsPage({ accounts, onRefresh, onSelectAccount }: AccountsP
       )}
 
       {/* Create / Edit Account Modal */}
-      {(creating || editing) && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
-          <div
-            className="fixed inset-0"
-            onClick={() => {
-              setCreating(false);
-              setEditing(null);
-            }}
-          />
-          <div className="relative z-10 w-full max-w-md rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <div className="fixed inset-0" onClick={() => setModalOpen(false)} />
+          <div className="relative z-10 w-full max-w-md bg-white rounded-2xl shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h2 className="text-lg font-semibold text-slate-900">
-                {editing ? 'Edit Account' : 'Add Account'}
+                {editingAcc ? 'Edit Account' : 'New Ledger Account'}
               </h2>
               <button
                 type="button"
-                onClick={() => {
-                  setCreating(false);
-                  setEditing(null);
-                }}
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+                onClick={() => setModalOpen(false)}
+                className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 min-w-[44px] min-h-[44px] flex items-center justify-center"
               >
-                <X className="h-5 w-5" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSaveAccount} className="space-y-4 p-5">
-              {error && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-                  {error}
-                </div>
-              )}
+            <form onSubmit={handleSaveAccount} className="p-6 space-y-4">
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Account Name</label>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Account Name
+                </label>
                 <input
                   type="text"
+                  required
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
-                  required
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                  placeholder="e.g. Dining & Drinks, Checking - 1234"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
                 />
               </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">Type</label>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                    Class
+                  </label>
                   <select
-                    value={formType}
-                    onChange={(e) => setFormType(e.target.value as AccountType)}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
+                    value={formClass}
+                    onChange={(e) => {
+                      const cls = e.target.value as LedgerAccountClass;
+                      setFormClass(cls);
+                      setFormSubtype(CLASS_META[cls].defaultSubtype);
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm min-h-[44px]"
                   >
-                    {ACCOUNT_TYPES.map((t) => (
-                      <option key={t.value} value={t.value}>
-                        {t.label}
+                    <option value="asset">Asset</option>
+                    <option value="liability">Liability</option>
+                    <option value="income">Income</option>
+                    <option value="expense">Expense</option>
+                    <option value="equity">Equity</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                    Subtype
+                  </label>
+                  <select
+                    value={formSubtype}
+                    onChange={(e) => setFormSubtype(e.target.value as LedgerAccountSubtype)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm min-h-[44px]"
+                  >
+                    {SUBTYPES_BY_CLASS[formClass].map((st) => (
+                      <option key={st} value={st}>
+                        {st.replace(/_/g, ' ')}
                       </option>
                     ))}
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                  Parent Account (optional)
+                </label>
+                <select
+                  value={formParentId}
+                  onChange={(e) => setFormParentId(e.target.value)}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white text-sm min-h-[44px]"
+                >
+                  <option value="">None (top-level)</option>
+                  {accounts
+                    .filter((a) => a.accountClass === formClass && a.id !== editingAcc?.id)
+                    .map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.fullName}
+                      </option>
+                    ))}
+                </select>
+              </div>
+
+              {(formClass === 'asset' || formClass === 'liability') && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                      Institution
+                    </label>
+                    <input
+                      type="text"
+                      value={formInstitution}
+                      onChange={(e) => setFormInstitution(e.target.value)}
+                      placeholder="e.g. U.S. Bank"
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                      Last 4 Digits
+                    </label>
+                    <input
+                      type="text"
+                      value={formMask}
+                      onChange={(e) => setFormMask(e.target.value)}
+                      placeholder="1234"
+                      className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {!editingAcc && (formClass === 'asset' || formClass === 'liability') && (
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-slate-500">
-                    Last 4 Digits
+                  <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                    Opening Balance ($)
                   </label>
                   <input
                     type="text"
-                    maxLength={8}
-                    placeholder="e.g. 9985"
-                    value={formMask}
-                    onChange={(e) => setFormMask(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+                    inputMode="decimal"
+                    value={formOpening}
+                    onChange={(e) => setFormOpening(e.target.value)}
+                    placeholder="0.00 (negative for credit card balance owed)"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tabular-nums min-h-[44px]"
                   />
                 </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Institution</label>
-                <input
-                  type="text"
-                  placeholder="e.g. Chase, Citi, U.S. Bank"
-                  value={formInstitution}
-                  onChange={(e) => setFormInstitution(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">Notes</label>
-                <textarea
-                  rows={2}
-                  value={formNotes}
-                  onChange={(e) => setFormNotes(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-                />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
+              )}
+
+              <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setCreating(false);
-                    setEditing(null);
-                  }}
-                  className="min-h-11 rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-700"
+                  onClick={() => setModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-medium min-h-[44px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="min-h-11 rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white hover:bg-slate-800"
+                  className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold min-h-[44px]"
                 >
-                  {saving ? 'Saving...' : 'Save'}
+                  {saving ? 'Saving…' : 'Save Account'}
                 </button>
               </div>
             </form>
@@ -496,59 +710,39 @@ export function AccountsPage({ accounts, onRefresh, onSelectAccount }: AccountsP
       )}
 
       {/* Calibrate Balance Modal */}
-      {calibrating && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
-          <div className="fixed inset-0" onClick={() => setCalibrating(null)} />
-          <div className="relative z-10 w-full max-w-md rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-              <h2 className="text-lg font-semibold text-slate-900">Calibrate Current Balance</h2>
-              <button
-                type="button"
-                onClick={() => setCalibrating(null)}
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <form onSubmit={handleCalibrate} className="space-y-4 p-5">
-              <p className="text-sm text-slate-600">
-                Enter the actual current balance shown by your bank for{' '}
-                <strong>{calibrating.name}</strong>. Use a negative number for credit card balances
-                owed (e.g. <code>-1250.40</code>). cmoney will automatically adjust the opening
-                balance offset without altering any transactions.
-              </p>
-              {error && (
-                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
-                  {error}
-                </div>
-              )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-500">
-                  Current Real Balance ($)
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={calibrateInput}
-                  onChange={(e) => setCalibrateInput(e.target.value)}
-                  required
-                  className="tabular-nums w-full rounded-xl border border-slate-200 px-3 py-2.5 text-base font-semibold"
-                />
-              </div>
+      {calibrateAcc && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <div className="fixed inset-0" onClick={() => setCalibrateAcc(null)} />
+          <div className="relative z-10 w-full max-w-sm bg-white rounded-2xl shadow-2xl p-6 space-y-4">
+            <h2 className="text-lg font-semibold text-slate-900">
+              Calibrate {calibrateAcc.fullName}
+            </h2>
+            <p className="text-xs text-slate-500">
+              Creates a balancing adjustment entry against <strong>Equity:Opening Balances</strong>{' '}
+              so this account matches your statement balance.
+            </p>
+            <form onSubmit={handleCalibrateSubmit} className="space-y-4">
+              <input
+                type="text"
+                inputMode="decimal"
+                required
+                value={calibrateInput}
+                onChange={(e) => setCalibrateInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tabular-nums min-h-[44px]"
+              />
               <div className="flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setCalibrating(null)}
-                  className="min-h-11 rounded-xl border border-slate-200 px-4 text-sm font-medium text-slate-700"
+                  onClick={() => setCalibrateAcc(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 text-sm min-h-[44px]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="min-h-11 rounded-xl bg-slate-900 px-5 text-sm font-semibold text-white hover:bg-slate-800"
+                  className="px-5 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold min-h-[44px]"
                 >
-                  {saving ? 'Updating...' : 'Set Balance'}
+                  Save Adjustment
                 </button>
               </div>
             </form>

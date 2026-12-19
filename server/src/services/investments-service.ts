@@ -116,7 +116,7 @@ export function previewHoldingsImport(
   const importer = resolveHoldingsImporter(normalizedContent, input.importerId, input.filename);
   const parsed = importer.parse(normalizedContent, input.filename);
 
-  const findAccount = db.prepare('SELECT id FROM accounts WHERE name = ?');
+  const findAccount = db.prepare('SELECT id FROM ledger_accounts WHERE name = ?');
   const findSnapshot = db.prepare(
     'SELECT id FROM investment_snapshots WHERE account_id = ? AND as_of_date = ? AND source_type = ?',
   );
@@ -182,10 +182,10 @@ export function commitHoldingsImport(
   const importer = resolveHoldingsImporter(normalizedContent, input.importerId, input.filename);
   const parsed = importer.parse(normalizedContent, input.filename);
 
-  const findAccount = db.prepare('SELECT id FROM accounts WHERE name = ?');
+  const findAccount = db.prepare('SELECT id FROM ledger_accounts WHERE name = ?');
   const insertAccount = db.prepare(`
-    INSERT INTO accounts (name, institution, account_type, mask)
-    VALUES (?, ?, 'investment', ?)
+    INSERT INTO ledger_accounts (name, parent_id, full_name, account_class, subtype, institution, mask, color)
+    VALUES (?, NULL, ?, 'asset', 'investment', ?, ?, '#7c3aed')
   `);
   const deleteSameDaySnapshot = db.prepare(`
     DELETE FROM investment_snapshots
@@ -219,7 +219,7 @@ export function commitHoldingsImport(
       const effectiveDate = input.asOfDate || acc.asOfDate;
       let accountRow = findAccount.get(acc.accountName) as { id: number } | undefined;
       if (!accountRow) {
-        const info = insertAccount.run(acc.accountName, acc.institution, acc.mask);
+        const info = insertAccount.run(acc.accountName, acc.accountName, acc.institution, acc.mask);
         accountRow = { id: Number(info.lastInsertRowid) };
         accountsCreated++;
       }
@@ -301,7 +301,7 @@ export function listInvestmentSnapshots(db: DbInstance): InvestmentSnapshotDto[]
          s.holdings_count,
          s.created_at
        FROM investment_snapshots s
-       JOIN accounts a ON a.id = s.account_id
+       JOIN ledger_accounts a ON a.id = s.account_id
        ORDER BY s.as_of_date DESC, s.id DESC
        LIMIT 100`,
     )
@@ -361,7 +361,7 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
          s.day_change_cents,
          s.holdings_count
        FROM investment_snapshots s
-       JOIN accounts a ON a.id = s.account_id
+       JOIN ledger_accounts a ON a.id = s.account_id
        WHERE a.is_hidden = 0
          AND s.id = (
            SELECT s2.id
@@ -427,7 +427,7 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
            s.as_of_date
          FROM investment_holdings h
          JOIN investment_snapshots s ON s.id = h.snapshot_id
-         JOIN accounts a ON a.id = s.account_id
+         JOIN ledger_accounts a ON a.id = s.account_id
          WHERE h.snapshot_id IN (${placeholders})
          ORDER BY h.market_value_cents DESC, h.symbol ASC`,
       )
@@ -479,12 +479,14 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
       unvestedQty: h.unvested_qty,
     }));
 
-    // Roll forward any unified ledger transactions dated AFTER each account's checkpoint snapshot
+    // Roll forward any unified ledger splits dated AFTER each account's checkpoint snapshot
     const postTxStmt = db.prepare(`
-      SELECT id, date, activity_type, symbol, payee, quantity, unit_price, amount_cents
-      FROM transactions
-      WHERE account_id = ? AND date > ?
-      ORDER BY date ASC, id ASC
+      SELECT s.id, e.date, s.activity_type, s.symbol, e.description AS payee,
+             s.quantity, s.unit_price, s.amount_cents
+      FROM splits s
+      JOIN journal_entries e ON e.id = s.entry_id
+      WHERE s.account_id = ? AND e.date > ?
+      ORDER BY e.date ASC, s.id ASC
     `);
 
     let syntheticId = -1;
@@ -801,7 +803,7 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
     .prepare(
       `SELECT s.account_id, s.as_of_date, s.total_value_cents, s.id
        FROM investment_snapshots s
-       JOIN accounts a ON a.id = s.account_id
+       JOIN ledger_accounts a ON a.id = s.account_id
        WHERE a.is_hidden = 0
        ORDER BY s.as_of_date ASC, s.id ASC`,
     )
@@ -867,10 +869,12 @@ function isRetirementAccount(accountName: string): boolean {
 export function getTaxYearSummary(db: DbInstance, requestedYear?: number): TaxYearSummaryDto {
   const yearRows = db
     .prepare(
-      `SELECT DISTINCT CAST(substr(date, 1, 4) AS INTEGER) AS yr
-       FROM transactions
-       WHERE activity_type IS NOT NULL
-          OR category_id IN (SELECT id FROM categories WHERE full_name LIKE '%Interest Earned%')
+      `SELECT DISTINCT CAST(substr(e.date, 1, 4) AS INTEGER) AS yr
+       FROM splits s
+       JOIN journal_entries e ON e.id = s.entry_id
+       LEFT JOIN ledger_accounts a ON a.id = s.account_id
+       WHERE s.activity_type IS NOT NULL
+          OR a.full_name LIKE '%Interest Earned%'
        ORDER BY yr DESC`,
     )
     .all() as Array<{ yr: number }>;
@@ -882,16 +886,20 @@ export function getTaxYearSummary(db: DbInstance, requestedYear?: number): TaxYe
   const rows = db
     .prepare(
       `SELECT
-         t.id, t.date, t.settlement_date, t.payee, t.notes, t.amount_cents,
-         t.activity_type, t.symbol, t.quantity, t.unit_price, t.fees_cents,
-         a.name AS account_name, a.account_type, a.institution,
-         c.full_name AS category_full_name
-       FROM transactions t
-       JOIN accounts a ON a.id = t.account_id
-       LEFT JOIN categories c ON c.id = t.category_id
-       WHERE t.date LIKE ?
-         AND (t.activity_type IS NOT NULL OR c.full_name LIKE '%Interest Earned%')
-       ORDER BY t.date DESC, t.id DESC`,
+         s.id, e.date, s.settlement_date, e.description AS payee, e.notes, s.amount_cents,
+         s.activity_type, s.symbol, s.quantity, s.unit_price, s.fees_cents,
+         a.name AS account_name, a.subtype AS account_type, a.institution,
+         ao.full_name AS category_full_name
+       FROM splits s
+       JOIN journal_entries e ON e.id = s.entry_id
+       JOIN ledger_accounts a ON a.id = s.account_id
+       LEFT JOIN splits so ON so.entry_id = e.id AND so.id != s.id
+       LEFT JOIN ledger_accounts ao ON ao.id = so.account_id
+       WHERE a.account_class IN ('asset', 'liability')
+         AND e.date LIKE ?
+         AND (s.activity_type IS NOT NULL OR ao.full_name LIKE '%Interest Earned%')
+       GROUP BY s.id
+       ORDER BY e.date DESC, s.id DESC`,
     )
     .all(`${yearPrefix}%`) as Array<{
     id: number;

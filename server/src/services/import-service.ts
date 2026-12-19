@@ -1,12 +1,17 @@
 import {
   pickColorForName,
-  type AccountType,
-  type CategoryKind,
   type ImportBatch,
   type ImportPreview,
   type ImportResult,
+  type LedgerAccountClass,
+  type LedgerAccountSubtype,
 } from '../../../shared/types.js';
-import type { DbInstance } from '../db/database.js';
+import {
+  ensureLedgerOffsetAccount,
+  getSystemLedgerAccounts,
+  type DbInstance,
+} from '../db/database.js';
+import { mapLegacyAccountTypeToClass } from '../db/migration-double-entry.js';
 import { detectImporter, getImporter } from '../importers/registry.js';
 import { computeDedupHash, type ParsedTransaction, type TransactionImporter } from '../importers/types.js';
 import {
@@ -15,32 +20,64 @@ import {
   type IncomingTxForDedup,
 } from './import-dedup.js';
 import { evaluateRules, getEnabledRules } from './rules.js';
-import { matchTransfers } from './transfers.js';
+import { autoMergeTransfers } from './transfers.js';
 
 interface ExistingAccountRow {
   id: number;
   name: string;
+  full_name: string;
   institution: string | null;
-  account_type: AccountType;
+  account_class: LedgerAccountClass;
+  subtype: LedgerAccountSubtype;
   mask: string | null;
+}
+
+function resolveImporter(content: string, importerId?: string, filename?: string): TransactionImporter {
+  if (importerId) {
+    const found = getImporter(importerId);
+    if (!found) {
+      throw new Error(`Unknown importer "${importerId}".`);
+    }
+    return found;
+  }
+  const detected = detectImporter(content, filename);
+  if (!detected) {
+    throw new Error(
+      'Could not automatically detect the CSV format. Please select an importer explicitly.',
+    );
+  }
+  return detected;
+}
+
+function loadBalanceSheetAccounts(db: DbInstance): ExistingAccountRow[] {
+  return db
+    .prepare(
+      `SELECT id, name, full_name, institution, account_class, subtype, mask
+       FROM ledger_accounts
+       WHERE account_class IN ('asset', 'liability')`,
+    )
+    .all() as ExistingAccountRow[];
 }
 
 function matchExistingAccount(
   existingAccounts: ExistingAccountRow[],
   overrideAccount: ExistingAccountRow | undefined,
   name: string,
-  accountType: AccountType,
+  subtype: string,
   institution: string | null,
   mask: string | null,
 ): ExistingAccountRow | undefined {
   if (overrideAccount) return overrideAccount;
-  const byName = existingAccounts.find((a) => a.name.toLowerCase() === name.toLowerCase());
+  const lower = name.toLowerCase();
+  const byName = existingAccounts.find(
+    (a) => a.name.toLowerCase() === lower || a.full_name.toLowerCase() === lower,
+  );
   if (byName) return byName;
   if (mask) {
     const byMaskAndType = existingAccounts.find(
       (a) =>
         a.mask === mask &&
-        (a.account_type === accountType ||
+        (a.subtype === subtype ||
           (institution && a.institution?.toLowerCase() === institution.toLowerCase())),
     );
     if (byMaskAndType) return byMaskAndType;
@@ -48,43 +85,37 @@ function matchExistingAccount(
   return undefined;
 }
 
-function loadExistingTransactionsForDedup(db: DbInstance): ExistingTxForDedup[] {
+function loadExistingSplitsForDedup(db: DbInstance): ExistingTxForDedup[] {
   const rows = db
     .prepare(
       `SELECT
-         id,
-         account_id AS accountId,
-         date,
-         amount_cents AS amountCents,
-         payee,
-         original_payee AS originalPayee,
-         import_source AS importSource,
-         dedup_hash AS dedupHash
-       FROM transactions`,
+         s.id,
+         s.account_id AS accountId,
+         e.date,
+         s.amount_cents AS amountCents,
+         e.description AS payee,
+         e.original_description AS originalPayee,
+         s.import_source AS importSource,
+         s.dedup_hash AS dedupHash
+       FROM splits s
+       JOIN journal_entries e ON e.id = s.entry_id
+       JOIN ledger_accounts a ON a.id = s.account_id
+       WHERE a.account_class IN ('asset', 'liability')`,
     )
     .all() as ExistingTxForDedup[];
 
-  const hasAliasesTable = db
-    .prepare(
-      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transaction_dedup_aliases'`,
-    )
-    .get();
-  if (!hasAliasesTable) {
-    return rows;
-  }
-
   const byId = new Map<number, ExistingTxForDedup>(rows.map((r) => [r.id, r]));
   const aliases = db
-    .prepare(`SELECT dedup_hash, transaction_id, import_source FROM transaction_dedup_aliases`)
-    .all() as Array<{ dedup_hash: string; transaction_id: number; import_source: string }>;
+    .prepare(`SELECT dedup_hash, split_id, import_source FROM split_dedup_aliases`)
+    .all() as Array<{ dedup_hash: string; split_id: number; import_source: string }>;
 
   for (const a of aliases) {
-    const tx = byId.get(a.transaction_id);
-    if (!tx) continue;
-    if (!tx.aliasHashes) tx.aliasHashes = [];
-    tx.aliasHashes.push(a.dedup_hash);
-    if (!tx.claimedSources) tx.claimedSources = new Set<string>();
-    tx.claimedSources.add(a.import_source);
+    const row = byId.get(a.split_id);
+    if (!row) continue;
+    if (!row.aliasHashes) row.aliasHashes = [];
+    row.aliasHashes.push(a.dedup_hash);
+    if (!row.claimedSources) row.claimedSources = new Set<string>();
+    row.claimedSources.add(a.import_source);
   }
 
   return rows;
@@ -146,82 +177,12 @@ function prepareIncomingForDedup(
   });
 }
 
-function resolveImporter(content: string, importerId?: string, filename?: string): TransactionImporter {
-  if (importerId) {
-    const found = getImporter(importerId);
-    if (!found) {
-      throw new Error(`Unknown importer "${importerId}".`);
-    }
-    return found;
-  }
-  const detected = detectImporter(content, filename);
-  if (!detected) {
-    throw new Error(
-      'Could not automatically detect the CSV format. Please select an importer explicitly.',
-    );
-  }
-  return detected;
-}
-
-export function ensureCategoryHierarchy(
-  db: DbInstance,
-  fullName: string,
-  kind: CategoryKind,
-): { id: number; createdCount: number } {
-  const normalized = fullName.trim() || 'Uncategorized';
-  const existing = db
-    .prepare(`SELECT id FROM categories WHERE full_name = ?`)
-    .get(normalized) as { id: number } | undefined;
-  if (existing) {
-    return { id: existing.id, createdCount: 0 };
-  }
-
-  const parts = normalized
-    .split(':')
-    .map((p) => p.trim())
-    .filter(Boolean);
-  if (parts.length === 0) {
-    return ensureCategoryHierarchy(db, 'Uncategorized', 'uncategorized');
-  }
-
-  let parentId: number | null = null;
-  let runningFullName = '';
-  let createdCount = 0;
-  let lastId = 0;
-
-  const insert = db.prepare(`
-    INSERT INTO categories (name, parent_id, full_name, kind, color)
-    VALUES (?, ?, ?, ?, ?)
-  `);
-  const find = db.prepare(`SELECT id FROM categories WHERE full_name = ?`);
-
-  for (let i = 0; i < parts.length; i++) {
-    const part = parts[i];
-    runningFullName = i === 0 ? part : `${runningFullName}:${part}`;
-    const found = find.get(runningFullName) as { id: number } | undefined;
-    if (found) {
-      parentId = found.id;
-      lastId = found.id;
-    } else {
-      const color = pickColorForName(parts[0]);
-      const res = insert.run(part, parentId, runningFullName, kind, color);
-      lastId = Number(res.lastInsertRowid);
-      parentId = lastId;
-      createdCount++;
-    }
-  }
-
-  return { id: lastId, createdCount };
-}
-
 export function previewImport(
   db: DbInstance,
   params: { content: string; filename: string; importerId?: string; accountId?: number },
 ): ImportPreview {
   const importer = resolveImporter(params.content, params.importerId, params.filename);
-  const existingAccounts = db
-    .prepare(`SELECT id, name, institution, account_type, mask FROM accounts`)
-    .all() as ExistingAccountRow[];
+  const existingAccounts = loadBalanceSheetAccounts(db);
 
   const overrideAccount = params.accountId
     ? existingAccounts.find((a) => a.id === params.accountId)
@@ -235,7 +196,7 @@ export function previewImport(
     filename: params.filename,
   });
 
-  const existingTransactions = loadExistingTransactionsForDedup(db);
+  const existingSplits = loadExistingSplitsForDedup(db);
   const prepared = prepareIncomingForDedup(
     parsed.transactions,
     importer.id,
@@ -244,7 +205,7 @@ export function previewImport(
   );
   const duplicateMatches = findDuplicateMatches(
     prepared.map((p) => p.dedupInput),
-    existingTransactions,
+    existingSplits,
   );
 
   const accountsDetectedSet = new Set<string>();
@@ -272,7 +233,7 @@ export function previewImport(
       date: tx.date,
       accountName: resolvedName,
       payee: tx.payee,
-      categoryFullName: tx.categoryFullName,
+      categoryFullName: tx.isTransfer ? 'Equity:Imbalance (Transfer)' : tx.categoryFullName,
       amountCents: tx.amountCents,
       isReviewed: tx.isReviewed,
       isExcluded: tx.isExcluded,
@@ -281,9 +242,6 @@ export function previewImport(
     };
   });
 
-  const accountsDetected = Array.from(accountsDetectedSet).sort();
-  const newAccounts = Array.from(newAccountsSet).sort();
-
   return {
     importerId: importer.id,
     importerLabel: importer.label,
@@ -291,8 +249,8 @@ export function previewImport(
     rowsNew,
     rowsDuplicate,
     dateRange: { min: minDate, max: maxDate },
-    accountsDetected,
-    newAccounts,
+    accountsDetected: Array.from(accountsDetectedSet).sort(),
+    newAccounts: Array.from(newAccountsSet).sort(),
     sampleRows: previewRows.slice(0, 25),
     warnings: parsed.warnings.slice(0, 50),
   };
@@ -309,9 +267,7 @@ export function commitImport(
   },
 ): ImportResult {
   const importer = resolveImporter(params.content, params.importerId, params.filename);
-  const existingAccounts = db
-    .prepare(`SELECT id, name, institution, account_type, mask FROM accounts`)
-    .all() as ExistingAccountRow[];
+  const existingAccounts = loadBalanceSheetAccounts(db);
 
   const overrideAccount = params.accountId
     ? existingAccounts.find((a) => a.id === params.accountId)
@@ -329,17 +285,7 @@ export function commitImport(
     filename: params.filename,
   });
 
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS transaction_dedup_aliases (
-      dedup_hash TEXT PRIMARY KEY,
-      transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
-      import_source TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-    CREATE INDEX IF NOT EXISTS idx_tx_dedup_aliases_tx ON transaction_dedup_aliases(transaction_id);
-  `);
-
-  const existingTransactions = loadExistingTransactionsForDedup(db);
+  const existingSplits = loadExistingSplitsForDedup(db);
   const prepared = prepareIncomingForDedup(
     parsed.transactions,
     importer.id,
@@ -348,10 +294,11 @@ export function commitImport(
   );
   const duplicateMatches = findDuplicateMatches(
     prepared.map((p) => p.dedupInput),
-    existingTransactions,
+    existingSplits,
   );
 
   const rules = params.applyRules === false ? [] : getEnabledRules(db);
+  const sys = getSystemLedgerAccounts(db);
 
   let accountsCreated = 0;
   let categoriesCreated = 0;
@@ -360,8 +307,8 @@ export function commitImport(
   let rulesApplied = 0;
 
   const insertAccount = db.prepare(`
-    INSERT INTO accounts (name, institution, account_type, mask)
-    VALUES (@name, @institution, @accountType, @mask)
+    INSERT INTO ledger_accounts (name, parent_id, full_name, account_class, subtype, institution, mask, color)
+    VALUES (@name, NULL, @name, @accountClass, @subtype, @institution, @mask, @color)
   `);
   const insertBatch = db.prepare(`
     INSERT INTO import_batches (source_type, filename, rows_total, rows_imported, rows_skipped)
@@ -371,22 +318,24 @@ export function commitImport(
     UPDATE import_batches SET rows_imported = ?, rows_skipped = ? WHERE id = ?
   `);
   const insertDedupAlias = db.prepare(`
-    INSERT OR IGNORE INTO transaction_dedup_aliases (dedup_hash, transaction_id, import_source)
+    INSERT OR IGNORE INTO split_dedup_aliases (dedup_hash, split_id, import_source)
     VALUES (?, ?, ?)
   `);
-  const insertTx = db.prepare(`
-    INSERT INTO transactions (
-      account_id, date, payee, original_payee, category_id, amount_cents,
-      is_reviewed, is_excluded, is_transfer, notes, import_batch_id, import_source, dedup_hash,
+  const insertEntry = db.prepare(`
+    INSERT INTO journal_entries (date, description, original_description, notes, is_reviewed)
+    VALUES (@date, @description, @originalDescription, @notes, @isReviewed)
+  `);
+  const insertSplit = db.prepare(`
+    INSERT INTO splits (
+      entry_id, account_id, amount_cents, memo, import_batch_id, import_source, dedup_hash,
       activity_type, symbol, quantity, unit_price, fees_cents, settlement_date
     ) VALUES (
-      @accountId, @date, @payee, @originalPayee, @categoryId, @amountCents,
-      @isReviewed, @isExcluded, @isTransfer, @notes, @importBatchId, @importSource, @dedupHash,
+      @entryId, @accountId, @amountCents, @memo, @importBatchId, @importSource, @dedupHash,
       @activityType, @symbol, @quantity, @unitPrice, @feesCents, @settlementDate
     )
   `);
-  const insertTxTag = db.prepare(`
-    INSERT OR IGNORE INTO transaction_tags (transaction_id, tag_id) VALUES (?, ?)
+  const insertEntryTag = db.prepare(`
+    INSERT OR IGNORE INTO entry_tags (entry_id, tag_id) VALUES (?, ?)
   `);
 
   let batchId = 0;
@@ -397,9 +346,9 @@ export function commitImport(
 
     for (let index = 0; index < prepared.length; index++) {
       const { tx, matchedAccount, effectiveHash } = prepared[index];
-      const matchedTxId = duplicateMatches.get(index);
-      if (matchedTxId !== undefined) {
-        insertDedupAlias.run(effectiveHash, matchedTxId, importer.id);
+      const matchedSplitId = duplicateMatches.get(index);
+      if (matchedSplitId !== undefined) {
+        insertDedupAlias.run(effectiveHash, matchedSplitId, importer.id);
         rowsSkipped++;
         continue;
       }
@@ -408,30 +357,50 @@ export function commitImport(
       let accountId = matchedAccount?.id ?? overrideAccount?.id ?? accountIdByLower.get(acctKey);
       const resolvedAccountName = matchedAccount?.name ?? overrideAccount?.name ?? tx.accountName;
       if (!accountId) {
+        const accountClass = mapLegacyAccountTypeToClass(tx.inferredAccountType);
         const res = insertAccount.run({
           name: tx.accountName,
+          accountClass,
+          subtype: tx.inferredAccountType,
           institution: tx.inferredInstitution,
-          accountType: tx.inferredAccountType as AccountType,
           mask: tx.inferredMask,
+          color:
+            accountClass === 'liability'
+              ? '#e11d48'
+              : tx.inferredAccountType === 'investment'
+                ? '#7c3aed'
+                : pickColorForName(tx.accountName),
         });
         accountId = Number(res.lastInsertRowid);
         accountIdByLower.set(acctKey, accountId);
         existingAccounts.push({
           id: accountId,
           name: tx.accountName,
+          full_name: tx.accountName,
           institution: tx.inferredInstitution,
-          account_type: tx.inferredAccountType,
+          account_class: accountClass,
+          subtype: tx.inferredAccountType as LedgerAccountSubtype,
           mask: tx.inferredMask,
         });
         accountsCreated++;
       }
 
-      const catRes = ensureCategoryHierarchy(db, tx.categoryFullName, tx.inferredCategoryKind);
-      categoriesCreated += catRes.createdCount;
+      // Resolve offset ledger account (transfers/uncategorized route to Equity:Imbalance for auto-merge or triage)
+      let offsetAccountId = sys.imbalanceId;
+      if (!tx.isTransfer && !tx.isExcluded) {
+        const offsetRes = ensureLedgerOffsetAccount(db, tx.categoryFullName, tx.inferredCategoryKind);
+        offsetAccountId = offsetRes.id;
+        categoriesCreated += offsetRes.createdCount;
+      } else if (
+        tx.categoryFullName === 'Investment:Buy' ||
+        tx.categoryFullName === 'Investment:Sell' ||
+        tx.categoryFullName === 'Investment:Reinvest' ||
+        tx.categoryFullName === 'Investment:Other'
+      ) {
+        offsetAccountId = sys.investmentTradeId;
+      }
 
-      let finalPayee = tx.payee;
-      let finalCategoryId = catRes.id;
-      let finalExcluded = tx.isExcluded;
+      let finalDescription = tx.payee;
       let tagIds: number[] = [];
 
       if (rules.length > 0) {
@@ -445,24 +414,29 @@ export function commitImport(
         });
         if (applied.matchedRuleIds.length > 0) {
           rulesApplied++;
-          if (applied.payee) finalPayee = applied.payee;
-          if (applied.categoryId !== undefined) finalCategoryId = applied.categoryId;
-          if (applied.isExcluded !== undefined) finalExcluded = applied.isExcluded;
+          if (applied.payee) finalDescription = applied.payee;
+          if (applied.offsetAccountId !== undefined && applied.offsetAccountId !== accountId) {
+            offsetAccountId = applied.offsetAccountId;
+          }
           tagIds = applied.tagIds;
         }
       }
 
-      const txRes = insertTx.run({
-        accountId,
+      const entryRes = insertEntry.run({
         date: tx.date,
-        payee: finalPayee,
-        originalPayee: tx.originalPayee,
-        categoryId: finalCategoryId,
-        amountCents: tx.amountCents,
-        isReviewed: tx.isReviewed ? 1 : 0,
-        isExcluded: finalExcluded ? 1 : 0,
-        isTransfer: tx.isTransfer ? 1 : 0,
+        description: finalDescription,
+        originalDescription: tx.originalPayee,
         notes: tx.notes,
+        isReviewed: tx.isReviewed ? 1 : 0,
+      });
+      const entryId = Number(entryRes.lastInsertRowid);
+
+      // Bank/brokerage account split (Debit = +, Credit = -)
+      insertSplit.run({
+        entryId,
+        accountId,
+        amountCents: tx.amountCents,
+        memo: null,
         importBatchId: batchId,
         importSource: importer.id,
         dedupHash: effectiveHash,
@@ -474,9 +448,25 @@ export function commitImport(
         settlementDate: tx.settlementDate ?? null,
       });
 
-      const txId = Number(txRes.lastInsertRowid);
+      // Balancing offset split (-amountCents)
+      insertSplit.run({
+        entryId,
+        accountId: offsetAccountId,
+        amountCents: -tx.amountCents,
+        memo: null,
+        importBatchId: null,
+        importSource: null,
+        dedupHash: null,
+        activityType: null,
+        symbol: null,
+        quantity: null,
+        unitPrice: null,
+        feesCents: null,
+        settlementDate: null,
+      });
+
       for (const tagId of tagIds) {
-        insertTxTag.run(txId, tagId);
+        insertEntryTag.run(entryId, tagId);
       }
 
       rowsImported++;
@@ -487,7 +477,7 @@ export function commitImport(
 
   runTransaction();
 
-  const transfersMatched = matchTransfers(db);
+  const transfersMatched = autoMergeTransfers(db);
 
   const batchRow = db
     .prepare(

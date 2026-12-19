@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { openDatabase } from '../db/database.js';
+import { getSystemLedgerAccounts, openDatabase } from '../db/database.js';
 import {
   applyAiCategorization,
   buildCategorizationContext,
@@ -7,73 +7,109 @@ import {
   previewAiCategorization,
   type GeminiBatchGenerator,
 } from './ai-categorize.js';
+import { createJournalEntry } from './ledger.js';
 
 function seedSyntheticLedger() {
   const db = openDatabase(':memory:');
+  const sys = getSystemLedgerAccounts(db);
 
   const checkingId = Number(
     db
-      .prepare(`INSERT INTO accounts (name, institution, account_type) VALUES ('Main Checking', 'Test Bank', 'checking')`)
+      .prepare(
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution)
+         VALUES ('Main Checking', 'Main Checking', 'asset', 'checking', 'Test Bank')`,
+      )
       .run().lastInsertRowid,
   );
   const cardId = Number(
     db
-      .prepare(`INSERT INTO accounts (name, institution, account_type) VALUES ('Everyday Card', 'Test Bank', 'credit_card')`)
+      .prepare(
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution)
+         VALUES ('Everyday Card', 'Everyday Card', 'liability', 'credit_card', 'Test Bank')`,
+      )
       .run().lastInsertRowid,
   );
   const investId = Number(
     db
-      .prepare(`INSERT INTO accounts (name, institution, account_type) VALUES ('Brokerage', 'Test Broker', 'investment')`)
+      .prepare(
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution)
+         VALUES ('Brokerage', 'Brokerage', 'asset', 'investment', 'Test Broker')`,
+      )
       .run().lastInsertRowid,
   );
 
   const groceriesId = Number(
     db
-      .prepare(`INSERT INTO categories (name, full_name, kind, color) VALUES ('Groceries', 'Groceries', 'expense', '#059669')`)
+      .prepare(
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, color)
+         VALUES ('Groceries', 'Groceries', 'expense', 'expense', '#059669')`,
+      )
       .run().lastInsertRowid,
   );
   const diningId = Number(
     db
-      .prepare(`INSERT INTO categories (name, full_name, kind, color) VALUES ('Dining', 'Dining', 'expense', '#d97706')`)
+      .prepare(
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, color)
+         VALUES ('Dining', 'Dining', 'expense', 'expense', '#d97706')`,
+      )
       .run().lastInsertRowid,
   );
-  const transferRow = db
-    .prepare(`SELECT id FROM categories WHERE full_name = 'Transfer'`)
-    .get() as { id: number };
-  const uncatRow = db
-    .prepare(`SELECT id FROM categories WHERE full_name = 'Uncategorized'`)
-    .get() as { id: number };
 
-  const insertTx = db.prepare(
-    `INSERT INTO transactions (account_id, date, payee, original_payee, category_id, amount_cents, is_reviewed, is_excluded, is_transfer)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)`,
+  const addEntry = (
+    accountId: number,
+    date: string,
+    description: string,
+    originalDescription: string,
+    offsetAccountId: number,
+    amountCents: number,
+    isReviewed: boolean,
+  ) =>
+    createJournalEntry(db, {
+      date,
+      description,
+      originalDescription,
+      isReviewed,
+      splits: [
+        { accountId, amountCents },
+        { accountId: offsetAccountId, amountCents: -amountCents },
+      ],
+    }).id;
+
+  // Historical categorized banking entries
+  addEntry(cardId, '2026-10-01', 'Corner Market', 'CORNER MARKET #101', groceriesId, -4250, true);
+  addEntry(cardId, '2026-10-15', 'Corner Market', 'CORNER MARKET #205', groceriesId, -6120, true);
+  addEntry(cardId, '2026-10-20', 'Sunrise Cafe', 'SUNRISE CAFE', diningId, -1450, true);
+
+  // Imbalanced (uncategorized) banking entries
+  const uncatMarketId = addEntry(
+    cardId,
+    '2026-12-01',
+    'CORNER MARKET #999',
+    'CORNER MARKET #999',
+    sys.imbalanceId,
+    -5300,
+    false,
+  );
+  const uncatTransferId = addEntry(
+    checkingId,
+    '2026-12-02',
+    'CARD AUTOPAY',
+    'CARD AUTOPAY',
+    sys.imbalanceId,
+    -25000,
+    false,
   );
 
-  // Historical categorized banking transactions
-  insertTx.run(cardId, '2026-10-01', 'Corner Market', 'CORNER MARKET #101', groceriesId, -4250, 1);
-  insertTx.run(cardId, '2026-10-15', 'Corner Market', 'CORNER MARKET #205', groceriesId, -6120, 1);
-  insertTx.run(cardId, '2026-10-20', 'Sunrise Cafe', 'SUNRISE CAFE', diningId, -1450, 1);
-
-  // Uncategorized banking transactions (one with Uncategorized category, one with NULL category_id)
-  const uncatMarketId = Number(
-    insertTx.run(cardId, '2026-12-01', 'CORNER MARKET #999', 'CORNER MARKET #999', uncatRow.id, -5300, 0)
-      .lastInsertRowid,
-  );
-  const uncatTransferId = Number(
-    insertTx.run(checkingId, '2026-12-02', 'CARD AUTOPAY', 'CARD AUTOPAY', null, -25000, 0)
-      .lastInsertRowid,
-  );
-
-  // Uncategorized investment transaction (must be ignored by banking categorization)
-  insertTx.run(investId, '2026-12-03', 'BUY VTI', 'BUY VTI', uncatRow.id, -100000, 0);
+  // Imbalanced investment entry (must be ignored by banking categorization)
+  addEntry(investId, '2026-12-03', 'BUY VTI', 'BUY VTI', sys.imbalanceId, -100000, false);
 
   return {
     db,
+    sys,
     checkingId,
     cardId,
     groceriesId,
     diningId,
-    transferId: transferRow.id,
     uncatMarketId,
     uncatTransferId,
   };
@@ -86,7 +122,6 @@ describe('AI categorization service', () => {
     const { db, uncatMarketId } = seedSyntheticLedger();
     const ctx = buildCategorizationContext(db);
 
-    // Only the 2 banking uncategorized rows (not the investment one)
     expect(ctx.uncategorized).toHaveLength(2);
     expect(ctx.historyCount).toBe(3);
     expect(ctx.categoryProfiles.map((p) => p.fullName)).toContain('Groceries');
@@ -99,17 +134,20 @@ describe('AI categorization service', () => {
     db.close();
   });
 
-  it('previews suggestions via Gemini batch generator, validates category IDs, and batches large sets', async () => {
-    const { db, cardId, groceriesId, transferId, uncatMarketId, uncatTransferId } =
+  it('previews suggestions via Gemini batch generator, validates account IDs, and batches large sets', async () => {
+    const { db, sys, cardId, groceriesId, uncatMarketId, uncatTransferId } =
       seedSyntheticLedger();
 
-    // Add 55 extra uncategorized rows to trigger batching (50 + 7 = 57 total)
-    const insertExtra = db.prepare(
-      `INSERT INTO transactions (account_id, date, payee, original_payee, category_id, amount_cents)
-       VALUES (?, '2026-11-15', ?, ?, NULL, -1000)`,
-    );
+    // Add 55 extra imbalanced entries to trigger batching (50 + 7 = 57 total)
     for (let i = 0; i < 55; i++) {
-      insertExtra.run(cardId, `SAMPLE SHOP ${i}`, `SAMPLE SHOP ${i}`);
+      createJournalEntry(db, {
+        date: '2026-11-15',
+        description: `SAMPLE SHOP ${i}`,
+        splits: [
+          { accountId: cardId, amountCents: -1000 },
+          { accountId: sys.imbalanceId, amountCents: 1000 },
+        ],
+      });
     }
 
     let batchCalls = 0;
@@ -129,12 +167,11 @@ describe('AI categorization service', () => {
         if (item.id === uncatTransferId) {
           return {
             transactionId: item.id,
-            categoryId: transferId,
+            categoryId: cardId,
             confidence: 'high',
-            reason: 'Credit card autopayment transfer',
+            reason: 'Credit card autopayment transfer to Everyday Card',
           };
         }
-        // Return an invalid category ID for one row to test defensive filtering
         if (item.id === items[items.length - 1].id && batchCalls === 2) {
           return {
             transactionId: item.id,
@@ -166,14 +203,14 @@ describe('AI categorization service', () => {
     db.close();
   });
 
-  it('applies categories atomically, sets transfer flags, and updates remaining count', () => {
-    const { db, groceriesId, transferId, uncatMarketId, uncatTransferId } = seedSyntheticLedger();
+  it('applies offset accounts atomically and updates remaining imbalanced count', () => {
+    const { db, groceriesId, cardId, uncatMarketId, uncatTransferId } = seedSyntheticLedger();
 
     const res = applyAiCategorization(
       db,
       [
         { transactionId: uncatMarketId, categoryId: groceriesId },
-        { transactionId: uncatTransferId, categoryId: transferId },
+        { transactionId: uncatTransferId, categoryId: cardId },
       ],
       { markReviewed: true },
     );
@@ -181,35 +218,23 @@ describe('AI categorization service', () => {
     expect(res.updatedCount).toBe(2);
     expect(res.remainingUncategorizedCount).toBe(0);
 
-    const marketRow = db
-      .prepare('SELECT category_id, is_transfer, is_excluded, is_reviewed FROM transactions WHERE id = ?')
-      .get(uncatMarketId) as {
-      category_id: number;
-      is_transfer: number;
-      is_excluded: number;
-      is_reviewed: number;
-    };
-    expect(marketRow).toEqual({
-      category_id: groceriesId,
-      is_transfer: 0,
-      is_excluded: 0,
-      is_reviewed: 1,
-    });
+    const marketOffset = db
+      .prepare(
+        `SELECT s.account_id, e.is_reviewed
+         FROM splits s JOIN journal_entries e ON e.id = s.entry_id
+         WHERE s.entry_id = ? AND s.amount_cents > 0`,
+      )
+      .get(uncatMarketId) as { account_id: number; is_reviewed: number };
+    expect(marketOffset).toEqual({ account_id: groceriesId, is_reviewed: 1 });
 
-    const transferTx = db
-      .prepare('SELECT category_id, is_transfer, is_excluded, is_reviewed FROM transactions WHERE id = ?')
-      .get(uncatTransferId) as {
-      category_id: number;
-      is_transfer: number;
-      is_excluded: number;
-      is_reviewed: number;
-    };
-    expect(transferTx).toEqual({
-      category_id: transferId,
-      is_transfer: 1,
-      is_excluded: 1,
-      is_reviewed: 1,
-    });
+    const transferOffset = db
+      .prepare(
+        `SELECT s.account_id, e.is_reviewed
+         FROM splits s JOIN journal_entries e ON e.id = s.entry_id
+         WHERE s.entry_id = ? AND s.amount_cents > 0`,
+      )
+      .get(uncatTransferId) as { account_id: number; is_reviewed: number };
+    expect(transferOffset).toEqual({ account_id: cardId, is_reviewed: 1 });
 
     expect(() =>
       applyAiCategorization(db, [{ transactionId: uncatMarketId, categoryId: 999999 }]),

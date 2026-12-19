@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { z } from 'zod';
 import type { ImportBatch } from '../../../shared/types.js';
-import { getDb } from '../db/database.js';
+import { getDb, getSystemLedgerAccounts } from '../db/database.js';
 import { listImporters } from '../importers/registry.js';
 import { commitImport, previewImport } from '../services/import-service.js';
 
@@ -96,14 +96,37 @@ importsRouter.delete('/batches/:id', (c) => {
   if (!existing) {
     return c.json({ error: 'Import batch not found' }, 404);
   }
-  // Deleting the batch cascades to transactions via import_batch_id ON DELETE CASCADE
-  // First clear transfer_pair_id references pointing into this batch
+
+  const sys = getSystemLedgerAccounts(db);
+
+  // Undo batch safely while preserving the double-entry balance invariant:
+  // - Entries whose imported splits ALL belong to this batch are deleted entirely.
+  // - Merged transfer entries that have another split from a DIFFERENT batch have only this
+  //   batch's split replaced with `Equity:Imbalance` so the other account's entry stays balanced!
   const run = db.transaction(() => {
-    db.prepare(
-      `UPDATE transactions
-       SET transfer_pair_id = NULL
-       WHERE transfer_pair_id IN (SELECT id FROM transactions WHERE import_batch_id = ?)`,
-    ).run(id);
+    const affectedEntries = db
+      .prepare(`SELECT DISTINCT entry_id FROM splits WHERE import_batch_id = ?`)
+      .all(id) as Array<{ entry_id: number }>;
+
+    const otherBatchCheck = db.prepare(
+      `SELECT 1 FROM splits WHERE entry_id = ? AND import_batch_id IS NOT NULL AND import_batch_id != ? LIMIT 1`,
+    );
+    const deleteEntry = db.prepare(`DELETE FROM journal_entries WHERE id = ?`);
+    const revertSplit = db.prepare(`
+      UPDATE splits
+      SET account_id = ?, import_batch_id = NULL, import_source = NULL, dedup_hash = NULL, memo = NULL
+      WHERE entry_id = ? AND import_batch_id = ?
+    `);
+
+    for (const { entry_id } of affectedEntries) {
+      const hasOtherImportedSplit = Boolean(otherBatchCheck.get(entry_id, id));
+      if (hasOtherImportedSplit) {
+        revertSplit.run(sys.imbalanceId, entry_id, id);
+      } else {
+        deleteEntry.run(entry_id);
+      }
+    }
+
     db.prepare('DELETE FROM import_batches WHERE id = ?').run(id);
   });
   run();

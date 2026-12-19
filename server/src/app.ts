@@ -6,7 +6,6 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { accountsRouter } from './routes/accounts.js';
 import { aiRouter } from './routes/ai.js';
-import { categoriesRouter } from './routes/categories.js';
 import { importsRouter } from './routes/imports.js';
 import { investmentsRouter } from './routes/investments.js';
 import { overviewRouter } from './routes/overview.js';
@@ -63,7 +62,6 @@ export function createApp(): Hono {
   app.route('/api/overview', overviewRouter);
   app.route('/api/transactions', transactionsRouter);
   app.route('/api/accounts', accountsRouter);
-  app.route('/api/categories', categoriesRouter);
   app.route('/api/tags', tagsRouter);
   app.route('/api/rules', rulesRouter);
   app.route('/api/imports', importsRouter);

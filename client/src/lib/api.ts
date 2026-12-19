@@ -1,95 +1,28 @@
 import type {
-  AccountDto,
-  AccountType,
   AiCategorizeApplyResultDto,
   AiCategorizePreviewDto,
   AiCategorizeStatusDto,
-  CategoryDto,
-  CategoryKind,
   HoldingsImportPreview,
   HoldingsImportResult,
   ImportBatch,
   ImporterInfo,
   ImportPreview,
   ImportResult,
-  InvestmentsOverviewDto,
   InvestmentSnapshotDto,
+  InvestmentsOverviewDto,
+  JournalEntriesPageDto,
+  JournalEntryDto,
+  LedgerAccountClass,
+  LedgerAccountDto,
+  LedgerAccountSubtype,
   OverviewData,
   RuleDto,
   RuleMatchField,
   RuleMatchType,
+  SplitInputDto,
   TagDto,
   TaxYearSummaryDto,
-  TransactionDto,
-  TransactionsPageDto,
 } from '@shared/types';
-
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
-
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = (await res.json()) as { error?: string | { formErrors?: string[] } };
-      if (typeof data.error === 'string') {
-        message = data.error;
-      } else if (data.error) {
-        message = JSON.stringify(data.error);
-      }
-    } catch {
-      // ignore non-JSON body
-    }
-    throw new Error(message);
-  }
-  return (await res.json()) as T;
-}
-
-export interface TransactionQuery {
-  q?: string;
-  accountId?: number | null;
-  categoryId?: number | null;
-  tagId?: number | null;
-  startDate?: string;
-  endDate?: string;
-  status?: 'all' | 'unreviewed' | 'reviewed' | 'uncategorized' | 'excluded' | 'transfers' | 'spending' | 'income';
-  scope?: 'all' | 'banking' | 'investments';
-  sort?: 'date_desc' | 'date_asc' | 'amount_asc' | 'amount_desc' | 'payee_asc';
-  limit?: number;
-  offset?: number;
-}
-
-export type TransactionQueryParams = TransactionQuery;
-
-export interface TransferCandidate {
-  id: number;
-  accountId: number;
-  accountName: string;
-  date: string;
-  payee: string;
-  amountCents: number;
-}
-
-export type TransferCandidateDto = TransferCandidate;
-
-export interface RuleRunResult {
-  matchedCount: number;
-  updatedCount: number;
-  sampleMatches: Array<{
-    transactionId: number;
-    date: string;
-    payee: string;
-    amountCents: number;
-    ruleNames: string[];
-    newCategory: string | null;
-    newPayee: string | null;
-  }>;
-}
 
 export interface HealthInfo {
   status: string;
@@ -99,6 +32,50 @@ export interface HealthInfo {
   timestamp: string;
 }
 
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    const message =
+      (data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+        ? data.error
+        : null) || `Request failed (${res.status})`;
+    throw new Error(message);
+  }
+  return data as T;
+}
+
+export interface TransactionQueryParams {
+  q?: string;
+  accountId?: number | string | null;
+  offsetAccountId?: number | string | null;
+  categoryId?: number | string | null;
+  tagId?: number | string | null;
+  startDate?: string;
+  endDate?: string;
+  status?:
+    | 'all'
+    | 'unreviewed'
+    | 'reviewed'
+    | 'imbalanced'
+    | 'uncategorized'
+    | 'splits'
+    | 'spending'
+    | 'income'
+    | 'transfers';
+  scope?: 'banking' | 'investments' | 'all';
+  sort?: 'date_desc' | 'date_asc' | 'amount_asc' | 'amount_desc' | 'payee_asc';
+  limit?: number;
+  offset?: number;
+}
+
 export const api = {
   getHealth() {
     return request<HealthInfo>('/api/health');
@@ -106,43 +83,38 @@ export const api = {
 
   // Overview
   getOverview(params?: { startDate?: string; endDate?: string }) {
-    const qs = new URLSearchParams();
-    if (params?.startDate) qs.set('startDate', params.startDate);
-    if (params?.endDate) qs.set('endDate', params.endDate);
-    const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    return request<OverviewData>(`/api/overview${suffix}`);
+    const sp = new URLSearchParams();
+    if (params?.startDate) sp.set('startDate', params.startDate);
+    if (params?.endDate) sp.set('endDate', params.endDate);
+    const qs = sp.toString();
+    return request<OverviewData>(`/api/overview${qs ? `?${qs}` : ''}`);
   },
 
-  // Transactions
-  listTransactions(query: TransactionQuery = {}) {
-    const qs = new URLSearchParams();
-    if (query.q) qs.set('q', query.q);
-    if (query.accountId) qs.set('accountId', String(query.accountId));
-    if (query.categoryId) qs.set('categoryId', String(query.categoryId));
-    if (query.tagId) qs.set('tagId', String(query.tagId));
-    if (query.startDate) qs.set('startDate', query.startDate);
-    if (query.endDate) qs.set('endDate', query.endDate);
-    if (query.status && query.status !== 'all') qs.set('status', query.status);
-    if (query.scope && query.scope !== 'all') qs.set('scope', query.scope);
-    if (query.sort) qs.set('sort', query.sort);
-    if (query.limit !== undefined) qs.set('limit', String(query.limit));
-    if (query.offset !== undefined) qs.set('offset', String(query.offset));
-    return request<TransactionsPageDto>(`/api/transactions?${qs.toString()}`);
+  // Journal Entries / Register
+  listTransactions(params: TransactionQueryParams = {}) {
+    const sp = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v !== undefined && v !== null && v !== '') {
+        sp.set(k, String(v));
+      }
+    }
+    const qs = sp.toString();
+    return request<JournalEntriesPageDto>(`/api/transactions${qs ? `?${qs}` : ''}`);
+  },
+
+  getTransaction(id: number) {
+    return request<JournalEntryDto>(`/api/transactions/${id}`);
   },
 
   createTransaction(payload: {
-    accountId: number;
     date: string;
-    payee: string;
-    categoryId?: number | null;
-    amountCents: number;
-    isReviewed?: boolean;
-    isExcluded?: boolean;
-    isTransfer?: boolean;
+    description: string;
     notes?: string | null;
+    isReviewed?: boolean;
+    splits: SplitInputDto[];
     tagIds?: number[];
   }) {
-    return request<{ transaction: TransactionDto }>('/api/transactions', {
+    return request<JournalEntryDto>('/api/transactions', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -151,26 +123,24 @@ export const api = {
   updateTransaction(
     id: number,
     payload: {
-      accountId?: number;
       date?: string;
-      payee?: string;
-      categoryId?: number | null;
-      amountCents?: number;
-      isReviewed?: boolean;
-      isExcluded?: boolean;
-      isTransfer?: boolean;
+      description?: string;
       notes?: string | null;
+      isReviewed?: boolean;
+      splits?: SplitInputDto[];
       tagIds?: number[];
     },
   ) {
-    return request<{ transaction: TransactionDto }>(`/api/transactions/${id}`, {
+    return request<JournalEntryDto>(`/api/transactions/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
 
   deleteTransaction(id: number) {
-    return request<{ deleted: boolean }>(`/api/transactions/${id}`, { method: 'DELETE' });
+    return request<{ deleted: boolean }>(`/api/transactions/${id}`, {
+      method: 'DELETE',
+    });
   },
 
   bulkUpdateTransactions(payload: {
@@ -178,14 +148,12 @@ export const api = {
     action:
       | 'mark_reviewed'
       | 'mark_unreviewed'
-      | 'set_category'
+      | 'set_offset_account'
       | 'add_tag'
       | 'remove_tag'
-      | 'set_excluded'
       | 'delete';
-    categoryId?: number | null;
+    offsetAccountId?: number;
     tagId?: number;
-    isExcluded?: boolean;
   }) {
     return request<{ affected: number }>('/api/transactions/bulk', {
       method: 'POST',
@@ -193,39 +161,23 @@ export const api = {
     });
   },
 
-  getTransferCandidates(txId: number) {
-    return request<{ candidates: TransferCandidate[] }>(
-      `/api/transactions/${txId}/transfer-candidates`,
-    );
-  },
-
-  linkTransfer(txId: number, peerTransactionId: number) {
-    return request<{ transaction: TransactionDto }>(`/api/transactions/${txId}/link-transfer`, {
-      method: 'POST',
-      body: JSON.stringify({ peerTransactionId }),
-    });
-  },
-
-  unlinkTransfer(txId: number) {
-    return request<{ transaction: TransactionDto }>(`/api/transactions/${txId}/unlink-transfer`, {
-      method: 'POST',
-    });
-  },
-
-  // Accounts
+  // Unified Chart of Accounts
   listAccounts() {
-    return request<{ accounts: AccountDto[] }>('/api/accounts');
+    return request<{ accounts: LedgerAccountDto[] }>('/api/accounts');
   },
 
   createAccount(payload: {
     name: string;
+    parentId?: number | null;
+    accountClass: LedgerAccountClass;
+    subtype?: LedgerAccountSubtype;
     institution?: string | null;
-    accountType: AccountType;
     mask?: string | null;
+    color?: string;
     openingBalanceCents?: number;
     notes?: string | null;
   }) {
-    return request<AccountDto>('/api/accounts', {
+    return request<LedgerAccountDto>('/api/accounts', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -235,22 +187,24 @@ export const api = {
     id: number,
     payload: {
       name?: string;
+      parentId?: number | null;
+      accountClass?: LedgerAccountClass;
+      subtype?: LedgerAccountSubtype;
       institution?: string | null;
-      accountType?: AccountType;
       mask?: string | null;
-      openingBalanceCents?: number;
+      color?: string;
       isHidden?: boolean;
       notes?: string | null;
     },
   ) {
-    return request<AccountDto>(`/api/accounts/${id}`, {
+    return request<LedgerAccountDto>(`/api/accounts/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
     });
   },
 
   calibrateAccountBalance(id: number, currentBalanceCents: number) {
-    return request<AccountDto>(`/api/accounts/${id}/calibrate-balance`, {
+    return request<LedgerAccountDto>(`/api/accounts/${id}/calibrate-balance`, {
       method: 'POST',
       body: JSON.stringify({ currentBalanceCents }),
     });
@@ -262,40 +216,10 @@ export const api = {
     });
   },
 
-  // Categories
-  listCategories() {
-    return request<{ categories: CategoryDto[] }>('/api/categories');
-  },
-
-  createCategory(payload: {
-    name: string;
-    parentId?: number | null;
-    kind: CategoryKind;
-    color?: string;
-  }) {
-    return request<CategoryDto>('/api/categories', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+  deleteAccount(id: number) {
+    return request<{ deleted: boolean }>(`/api/accounts/${id}`, {
+      method: 'DELETE',
     });
-  },
-
-  updateCategory(
-    id: number,
-    payload: {
-      name?: string;
-      parentId?: number | null;
-      kind?: CategoryKind;
-      color?: string;
-    },
-  ) {
-    return request<CategoryDto>(`/api/categories/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    });
-  },
-
-  deleteCategory(id: number) {
-    return request<{ deleted: boolean }>(`/api/categories/${id}`, { method: 'DELETE' });
   },
 
   // Tags
@@ -303,7 +227,7 @@ export const api = {
     return request<{ tags: TagDto[] }>('/api/tags');
   },
 
-  createTag(payload: { name: string; color: string }) {
+  createTag(payload: { name: string; color?: string }) {
     return request<TagDto>('/api/tags', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -318,7 +242,9 @@ export const api = {
   },
 
   deleteTag(id: number) {
-    return request<{ deleted: boolean }>(`/api/tags/${id}`, { method: 'DELETE' });
+    return request<{ deleted: boolean }>(`/api/tags/${id}`, {
+      method: 'DELETE',
+    });
   },
 
   // Rules
@@ -337,8 +263,7 @@ export const api = {
     minAmountCents?: number | null;
     maxAmountCents?: number | null;
     setPayee?: string | null;
-    setCategoryId?: number | null;
-    setExcluded?: boolean | null;
+    setOffsetAccountId?: number | null;
     setTagId?: number | null;
   }) {
     return request<RuleDto>('/api/rules', {
@@ -347,7 +272,23 @@ export const api = {
     });
   },
 
-  updateRule(id: number, payload: Partial<Omit<RuleDto, 'id' | 'accountName' | 'setCategoryFullName' | 'setTagName'>>) {
+  updateRule(
+    id: number,
+    payload: Partial<{
+      name: string;
+      priority: number;
+      enabled: boolean;
+      matchField: RuleMatchField;
+      matchType: RuleMatchType;
+      matchValue: string;
+      accountId: number | null;
+      minAmountCents: number | null;
+      maxAmountCents: number | null;
+      setPayee: string | null;
+      setOffsetAccountId: number | null;
+      setTagId: number | null;
+    }>,
+  ) {
     return request<RuleDto>(`/api/rules/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -355,20 +296,30 @@ export const api = {
   },
 
   deleteRule(id: number) {
-    return request<{ deleted: boolean }>(`/api/rules/${id}`, { method: 'DELETE' });
-  },
-
-  previewRules(payload: { ruleId?: number; onlyUncategorized?: boolean; onlyUnreviewed?: boolean }) {
-    return request<RuleRunResult>('/api/rules/preview', {
-      method: 'POST',
-      body: JSON.stringify(payload),
+    return request<{ deleted: boolean }>(`/api/rules/${id}`, {
+      method: 'DELETE',
     });
   },
 
-  applyRules(payload: { ruleId?: number; onlyUncategorized?: boolean; onlyUnreviewed?: boolean }) {
-    return request<RuleRunResult>('/api/rules/apply', {
+  previewRules(payload?: {
+    ruleId?: number;
+    onlyUncategorized?: boolean;
+    onlyUnreviewed?: boolean;
+  }) {
+    return request<{ matchedCount: number; updatedCount: number }>('/api/rules/preview', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  applyRules(payload?: {
+    ruleId?: number;
+    onlyUncategorized?: boolean;
+    onlyUnreviewed?: boolean;
+  }) {
+    return request<{ matchedCount: number; updatedCount: number }>('/api/rules/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
     });
   },
 
@@ -407,16 +358,18 @@ export const api = {
   },
 
   deleteImportBatch(id: number) {
-    return request<{ deleted: boolean }>(`/api/imports/batches/${id}`, { method: 'DELETE' });
+    return request<{ deleted: boolean }>(`/api/imports/batches/${id}`, {
+      method: 'DELETE',
+    });
   },
 
-  // Investments
+  // Investments & Holdings
   getInvestmentsOverview() {
     return request<InvestmentsOverviewDto>('/api/investments/overview');
   },
 
   getTaxSummary(year?: number) {
-    const suffix = year ? `?year=${year}` : '';
+    const suffix = year ? `?year=${encodeURIComponent(String(year))}` : '';
     return request<TaxYearSummaryDto>(`/api/investments/tax-summary${suffix}`);
   },
 

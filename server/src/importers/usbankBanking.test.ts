@@ -39,16 +39,15 @@ describe('U.S. Bank Banking CSV importer (Checking, Savings & Credit Card)', () 
     expect(detectImporter(USBANK_TSV_SAMPLE, 'pasted-activity.csv')?.id).toBe('usbank_banking_csv');
   });
 
-  it('imports Checking, Savings, and Credit Card accounts, strips boilerplate memos, and links transfers', () => {
+  it('imports Checking, Savings, and Credit Card accounts, strips boilerplate memos, and merges transfers', () => {
     const db = openDatabase(':memory:');
     db.prepare(
-      `INSERT INTO accounts (name, institution, account_type, mask) VALUES
-       ('U.S. Bank Checking - 1234', 'U.S. Bank', 'checking', '1234'),
-       ('U.S. Bank Savings - 5678', 'U.S. Bank', 'savings', '5678'),
-       ('U.S. Bank Cash+ - 9012', 'U.S. Bank', 'credit_card', '9012')`,
+      `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution, mask) VALUES
+       ('U.S. Bank Checking - 1234', 'U.S. Bank Checking - 1234', 'asset', 'checking', 'U.S. Bank', '1234'),
+       ('U.S. Bank Savings - 5678', 'U.S. Bank Savings - 5678', 'asset', 'savings', 'U.S. Bank', '5678'),
+       ('U.S. Bank Cash+ - 9012', 'U.S. Bank Cash+ - 9012', 'liability', 'credit_card', 'U.S. Bank', '9012')`,
     ).run();
 
-    // Auto-matches existing accounts by mask from filename (ignoring date years like 2026)
     const previewChecking = previewImport(db, {
       content: USBANK_CHECKING_SAMPLE,
       filename: 'Checking - 1234_2026-11-01_2026-11-30.csv',
@@ -70,7 +69,7 @@ describe('U.S. Bank Banking CSV importer (Checking, Savings & Credit Card)', () 
     });
     expect(savingsRes.accountsCreated).toBe(0);
     expect(savingsRes.batch.rowsImported).toBe(2);
-    // Checking -> Savings $500 transfer pairs automatically
+    // Checking -> Savings $500 transfer merges into a single 2-split entry!
     expect(savingsRes.transfersMatched).toBe(1);
 
     const creditRes = commitImport(db, {
@@ -80,53 +79,48 @@ describe('U.S. Bank Banking CSV importer (Checking, Savings & Credit Card)', () 
     expect(creditRes.accountsCreated).toBe(0);
     expect(creditRes.batch.rowsImported).toBe(3);
 
-    // Interest row classified as income and boilerplate memo stripped
+    // Interest row classified as income offset and boilerplate memo stripped
     const interest = db
       .prepare(
-        `SELECT c.full_name, t.amount_cents, t.notes, t.is_excluded
-         FROM transactions t JOIN categories c ON c.id = t.category_id
-         WHERE t.payee = 'INTEREST PAID THIS PERIOD' AND t.amount_cents = 42`,
+        `SELECT ao.full_name, sb.amount_cents, e.notes
+         FROM journal_entries e
+         JOIN splits sb ON sb.entry_id = e.id AND sb.amount_cents = 42
+         JOIN splits so ON so.entry_id = e.id AND so.id != sb.id
+         JOIN ledger_accounts ao ON ao.id = so.account_id
+         WHERE e.description = 'INTEREST PAID THIS PERIOD'`,
       )
-      .get() as { full_name: string; amount_cents: number; notes: string | null; is_excluded: number };
+      .get() as { full_name: string; amount_cents: number; notes: string | null };
     expect(interest.full_name).toBe('Personal Income:Interest Earned');
     expect(interest.notes).toBeNull();
-    expect(interest.is_excluded).toBe(0);
 
-    // Meaningful suffix after boilerplate is preserved
-    const transfer = db
+    // Meaningful suffix after boilerplate is preserved & transfer merged between Checking and Savings
+    const transferSplits = db
       .prepare(
-        `SELECT c.full_name, t.notes, t.is_transfer, t.is_excluded
-         FROM transactions t JOIN categories c ON c.id = t.category_id
-         WHERE t.payee = 'ONLINE BANKING TRANSFER TO SAVINGS'`,
+        `SELECT a.name, s.amount_cents, e.notes
+         FROM journal_entries e
+         JOIN splits s ON s.entry_id = e.id
+         JOIN ledger_accounts a ON a.id = s.account_id
+         WHERE e.description = 'ONLINE BANKING TRANSFER TO SAVINGS'
+         ORDER BY s.amount_cents ASC`,
       )
-      .get() as { full_name: string; notes: string | null; is_transfer: number; is_excluded: number };
-    expect(transfer.full_name).toBe('Transfer');
-    expect(transfer.notes).toBe('Monthly save');
-    expect(transfer.is_transfer).toBe(1);
-    expect(transfer.is_excluded).toBe(1);
+      .all() as Array<{ name: string; amount_cents: number; notes: string | null }>;
+    expect(transferSplits).toEqual([
+      { name: 'U.S. Bank Checking - 1234', amount_cents: -50000, notes: 'Monthly save' },
+      { name: 'U.S. Bank Savings - 5678', amount_cents: 50000, notes: 'Monthly save' },
+    ]);
 
-    // Credit card acquirer reference memo stripped & payment marked as transfer
+    // Credit card acquirer reference memo stripped
     const purchase = db
       .prepare(
-        `SELECT t.amount_cents, t.notes, t.is_transfer
-         FROM transactions t WHERE t.payee LIKE 'ONLINE RETAILER%'`,
+        `SELECT s.amount_cents, e.notes
+         FROM journal_entries e
+         JOIN splits s ON s.entry_id = e.id
+         JOIN ledger_accounts a ON a.id = s.account_id
+         WHERE e.description LIKE 'ONLINE RETAILER%' AND a.account_class = 'liability'`,
       )
-      .get() as { amount_cents: number; notes: string | null; is_transfer: number };
+      .get() as { amount_cents: number; notes: string | null };
     expect(purchase.amount_cents).toBe(-4875);
     expect(purchase.notes).toBeNull();
-    expect(purchase.is_transfer).toBe(0);
-
-    const ccPayment = db
-      .prepare(
-        `SELECT c.full_name, t.amount_cents, t.is_transfer, t.is_excluded
-         FROM transactions t JOIN categories c ON c.id = t.category_id
-         WHERE t.payee = 'AUTOMATIC PAYMENT - THANK YOU'`,
-      )
-      .get() as { full_name: string; amount_cents: number; is_transfer: number; is_excluded: number };
-    expect(ccPayment.full_name).toBe('Transfer:Credit Card Payment');
-    expect(ccPayment.amount_cents).toBe(32500);
-    expect(ccPayment.is_transfer).toBe(1);
-    expect(ccPayment.is_excluded).toBe(1);
 
     // Re-importing skips all rows cleanly
     const dupRes = commitImport(db, {
@@ -149,7 +143,8 @@ describe('U.S. Bank Banking CSV importer (Checking, Savings & Credit Card)', () 
 
     const acc = db
       .prepare(
-        `INSERT INTO accounts (name, institution, account_type, mask) VALUES ('My U.S. Bank Card', 'U.S. Bank', 'credit_card', '9012')`,
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution, mask)
+         VALUES ('My U.S. Bank Card', 'My U.S. Bank Card', 'liability', 'credit_card', 'U.S. Bank', '9012')`,
       )
       .run();
     const res = commitImport(db, {
@@ -163,7 +158,7 @@ describe('U.S. Bank Banking CSV importer (Checking, Savings & Credit Card)', () 
     db.close();
   });
 
-  it('handles US-dated filenames, multi-space payment payees, card metadata memos, and auto-links U.S. Bank CC payments', () => {
+  it('handles US-dated filenames, multi-space payment payees, card metadata memos, and auto-merges U.S. Bank CC payments', () => {
     const checkingCsv = `"Date","Transaction","Name","Memo","Amount"
 "2026-11-20","DEBIT","WEB AUTHORIZED PMT U.S. BANK","Download from usbank.com.","-410.25"
 "2026-11-22","DEBIT","WEB AUTHORIZED PMT CITI AUTOPAY","Download from usbank.com.","-120.00"
@@ -193,50 +188,32 @@ describe('U.S. Bank Banking CSV importer (Checking, Savings & Credit Card)', () 
     expect(creditRes.transfersMatched).toBe(1);
 
     const accounts = db
-      .prepare(`SELECT name, mask, account_type FROM accounts ORDER BY name`)
-      .all() as Array<{ name: string; mask: string | null; account_type: string }>;
+      .prepare(
+        `SELECT name, mask, subtype FROM ledger_accounts
+         WHERE account_class IN ('asset', 'liability') AND subtype != 'receivable'
+         ORDER BY name`,
+      )
+      .all() as Array<{ name: string; mask: string | null; subtype: string }>;
     expect(accounts).toEqual([
-      { name: 'U.S. Bank Checking - 2025', mask: '2025', account_type: 'checking' },
-      { name: 'U.S. Bank Credit Card - 4321', mask: '4321', account_type: 'credit_card' },
+      { name: 'U.S. Bank Checking - 2025', mask: '2025', subtype: 'checking' },
+      { name: 'U.S. Bank Credit Card - 4321', mask: '4321', subtype: 'credit_card' },
     ]);
 
-    const rows = db
+    // The $410.25 Checking payment and Credit Card payment merged into ONE balanced 2-split entry!
+    const mergedSplits = db
       .prepare(
-        `SELECT t.payee, c.full_name, t.is_transfer, t.is_excluded, t.transfer_pair_id, t.notes
-         FROM transactions t
-         JOIN categories c ON c.id = t.category_id
-         ORDER BY t.id`,
+        `SELECT a.name, s.amount_cents, e.notes
+         FROM journal_entries e
+         JOIN splits s ON s.entry_id = e.id
+         JOIN ledger_accounts a ON a.id = s.account_id
+         WHERE e.description = 'WEB AUTHORIZED PMT U.S. BANK'
+         ORDER BY s.amount_cents ASC`,
       )
-      .all() as Array<{
-      payee: string;
-      full_name: string;
-      is_transfer: number;
-      is_excluded: number;
-      transfer_pair_id: number | null;
-      notes: string | null;
-    }>;
-
-    const usBankPmt = rows.find((r) => r.payee === 'WEB AUTHORIZED PMT U.S. BANK');
-    const ccThankYou = rows.find((r) => r.payee === 'PAYMENT   THANK YOU');
-    expect(usBankPmt?.full_name).toBe('Transfer:Credit Card Payment');
-    expect(usBankPmt?.is_transfer).toBe(1);
-    expect(usBankPmt?.transfer_pair_id).not.toBeNull();
-    expect(ccThankYou?.full_name).toBe('Transfer:Credit Card Payment');
-    expect(ccThankYou?.is_transfer).toBe(1);
-    expect(ccThankYou?.notes).toBeNull();
-    expect(ccThankYou?.transfer_pair_id).not.toBeNull();
-
-    const citiPmt = rows.find((r) => r.payee === 'WEB AUTHORIZED PMT CITI AUTOPAY');
-    expect(citiPmt?.full_name).toBe('Transfer:Credit Card Payment');
-    expect(citiPmt?.is_transfer).toBe(1);
-
-    const biltPmt = rows.find((r) => r.payee === 'WEB AUTHORIZED PMT BILT PAYMENT');
-    expect(biltPmt?.full_name).toBe('Transfer:Credit Card Payment');
-    expect(biltPmt?.is_transfer).toBe(1);
-
-    const xfr = rows.find((r) => r.payee === 'BRANCH PHONE XFR DEP 4321');
-    expect(xfr?.full_name).toBe('Transfer');
-    expect(xfr?.is_transfer).toBe(1);
+      .all() as Array<{ name: string; amount_cents: number; notes: string | null }>;
+    expect(mergedSplits).toEqual([
+      { name: 'U.S. Bank Checking - 2025', amount_cents: -41025, notes: null },
+      { name: 'U.S. Bank Credit Card - 4321', amount_cents: 41025, notes: null },
+    ]);
 
     db.close();
   });

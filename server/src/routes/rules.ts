@@ -16,8 +16,7 @@ const ruleSchema = z.object({
   minAmountCents: z.number().int().nullable().optional(),
   maxAmountCents: z.number().int().nullable().optional(),
   setPayee: z.string().trim().max(200).nullable().optional(),
-  setCategoryId: z.number().int().positive().nullable().optional(),
-  setExcluded: z.boolean().nullable().optional(),
+  setOffsetAccountId: z.number().int().positive().nullable().optional(),
   setTagId: z.number().int().positive().nullable().optional(),
 });
 
@@ -39,8 +38,8 @@ rulesRouter.post('/', async (c) => {
       `INSERT INTO categorization_rules (
          name, priority, enabled, match_field, match_type, match_value,
          account_id, min_amount_cents, max_amount_cents,
-         set_payee, set_category_id, set_excluded, set_tag_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         set_payee, set_offset_account_id, set_tag_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       d.name,
@@ -53,8 +52,7 @@ rulesRouter.post('/', async (c) => {
       d.minAmountCents ?? null,
       d.maxAmountCents ?? null,
       d.setPayee || null,
-      d.setCategoryId ?? null,
-      d.setExcluded === undefined || d.setExcluded === null ? null : d.setExcluded ? 1 : 0,
+      d.setOffsetAccountId ?? null,
       d.setTagId ?? null,
     );
 
@@ -114,13 +112,9 @@ rulesRouter.patch('/:id', async (c) => {
     sets.push('set_payee = ?');
     params.push(d.setPayee || null);
   }
-  if (d.setCategoryId !== undefined) {
-    sets.push('set_category_id = ?');
-    params.push(d.setCategoryId);
-  }
-  if (d.setExcluded !== undefined) {
-    sets.push('set_excluded = ?');
-    params.push(d.setExcluded === null ? null : d.setExcluded ? 1 : 0);
+  if (d.setOffsetAccountId !== undefined) {
+    sets.push('set_offset_account_id = ?');
+    params.push(d.setOffsetAccountId);
   }
   if (d.setTagId !== undefined) {
     sets.push('set_tag_id = ?');

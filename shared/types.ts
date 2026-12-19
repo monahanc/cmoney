@@ -4,7 +4,25 @@ export type AccountType =
   | 'credit_card'
   | 'investment'
   | 'cash'
+  | 'receivable'
   | 'loan'
+  | 'other';
+
+export type LedgerAccountClass = 'asset' | 'liability' | 'income' | 'expense' | 'equity';
+
+export type LedgerAccountSubtype =
+  | 'checking'
+  | 'savings'
+  | 'credit_card'
+  | 'investment'
+  | 'cash'
+  | 'receivable'
+  | 'loan'
+  | 'income'
+  | 'expense'
+  | 'opening_balances'
+  | 'imbalance'
+  | 'investment_trade'
   | 'other';
 
 export type CategoryKind = 'expense' | 'income' | 'transfer' | 'uncategorized';
@@ -41,29 +59,41 @@ export function pickColorForName(name: string): string {
   return CATEGORY_COLORS[hash % CATEGORY_COLORS.length];
 }
 
-export interface AccountDto {
-  id: number;
-  name: string;
-  institution: string | null;
-  accountType: AccountType;
-  mask: string | null;
-  openingBalanceCents: number;
-  balanceCents: number;
-  transactionCount: number;
-  lastTransactionDate: string | null;
-  isHidden: boolean;
-  notes: string | null;
-}
-
-export interface CategoryDto {
+export interface LedgerAccountDto {
   id: number;
   name: string;
   parentId: number | null;
   fullName: string;
-  kind: CategoryKind;
+  accountClass: LedgerAccountClass;
+  subtype: LedgerAccountSubtype;
+  institution: string | null;
+  mask: string | null;
   color: string;
+  isHidden: boolean;
+  isSystem: boolean;
+  notes: string | null;
+  balanceCents: number;
+  splitCount: number;
+  lastEntryDate: string | null;
+}
+
+export interface AccountDto {
+  id: number;
+  name: string;
+  fullName: string;
+  parentId: number | null;
+  accountClass: LedgerAccountClass;
+  subtype: LedgerAccountSubtype;
+  institution: string | null;
+  accountType: AccountType;
+  mask: string | null;
+  color: string;
+  balanceCents: number;
   transactionCount: number;
-  totalSpentCents: number;
+  lastTransactionDate: string | null;
+  isHidden: boolean;
+  isSystem: boolean;
+  notes: string | null;
 }
 
 export interface TagDto {
@@ -73,12 +103,31 @@ export interface TagDto {
   transactionCount?: number;
 }
 
-export interface TransferPeerDto {
+export interface SplitDto {
   id: number;
+  entryId: number;
   accountId: number;
   accountName: string;
-  date: string;
-  amountCents: number;
+  accountFullName: string;
+  accountClass: LedgerAccountClass;
+  accountSubtype: LedgerAccountSubtype;
+  accountColor: string;
+  amountCents: number; // Debit = positive, Credit = negative
+  memo: string | null;
+  importBatchId: number | null;
+  importSource: string | null;
+  activityType: InvestmentActivityType | null;
+  symbol: string | null;
+  quantity: number | null;
+  unitPrice: number | null;
+  feesCents: number | null;
+  settlementDate: string | null;
+}
+
+export interface SplitInputDto {
+  accountId: number;
+  amountCents: number; // Debit = positive, Credit = negative
+  memo?: string | null;
 }
 
 export type InvestmentActivityType =
@@ -98,39 +147,41 @@ export type InvestmentActivityType =
   | 'tax_withholding'
   | 'other';
 
-export interface TransactionDto {
+export interface JournalEntryDto {
   id: number;
-  accountId: number;
-  accountName: string;
-  accountType: AccountType;
   date: string; // YYYY-MM-DD
-  payee: string;
-  originalPayee: string;
-  categoryId: number | null;
-  categoryName: string | null;
-  categoryFullName: string | null;
-  categoryColor: string | null;
-  categoryKind: CategoryKind | null;
-  amountCents: number;
-  isReviewed: boolean;
-  isExcluded: boolean;
-  isTransfer: boolean;
-  transferPairId: number | null;
-  transferPeer: TransferPeerDto | null;
+  description: string;
+  originalDescription: string;
   notes: string | null;
-  importBatchId: number | null;
-  importSource: string | null;
+  isReviewed: boolean;
+  tags: TagDto[];
+  splits: SplitDto[];
+  // Register projection fields (from focused account or primary balance-sheet split)
+  primaryAccountId: number;
+  primaryAccountName: string;
+  primaryAccountClass: LedgerAccountClass;
+  primaryAccountSubtype: LedgerAccountSubtype;
+  amountCents: number; // Signed from primary/focused account perspective (+ Debit, - Credit)
+  debitCents: number;
+  creditCents: number;
+  offsetAccountId: number | null;
+  offsetAccountName: string;
+  offsetAccountClass: LedgerAccountClass | null;
+  offsetAccountColor: string | null;
+  isSplit: boolean;
+  isImbalanced: boolean;
+  isTransfer: boolean;
+  runningBalanceCents?: number | null;
   activityType: InvestmentActivityType | null;
   symbol: string | null;
   quantity: number | null;
   unitPrice: number | null;
   feesCents: number | null;
   settlementDate: string | null;
-  tags: TagDto[];
 }
 
-export interface TransactionsPageDto {
-  transactions: TransactionDto[];
+export interface JournalEntriesPageDto {
+  entries: JournalEntryDto[];
   total: number;
   limit: number;
   offset: number;
@@ -150,9 +201,8 @@ export interface RuleDto {
   minAmountCents: number | null;
   maxAmountCents: number | null;
   setPayee: string | null;
-  setCategoryId: number | null;
-  setCategoryFullName: string | null;
-  setExcluded: boolean | null;
+  setOffsetAccountId: number | null;
+  setOffsetAccountFullName: string | null;
   setTagId: number | null;
   setTagName: string | null;
 }

@@ -12,7 +12,6 @@ import {
 } from 'lucide-react';
 import { formatCents } from '@shared/format';
 import type {
-  AccountDto,
   HoldingsImportPreview,
   HoldingsImportResult,
   ImportBatch,
@@ -20,6 +19,7 @@ import type {
   ImportPreview,
   ImportResult,
   InvestmentSnapshotDto,
+  LedgerAccountDto,
 } from '@shared/types';
 import { api } from '../lib/api';
 import { buildUrl, navigate } from '../lib/router';
@@ -28,7 +28,7 @@ type ImportMode = 'banking' | 'holdings';
 
 interface ImportPageProps {
   search: string;
-  accounts: AccountDto[];
+  accounts: LedgerAccountDto[];
   onImportCommitted: () => void;
 }
 
@@ -101,9 +101,12 @@ function BankingImportSection({
   accounts,
   onImportCommitted,
 }: {
-  accounts: AccountDto[];
+  accounts: LedgerAccountDto[];
   onImportCommitted: () => void;
 }) {
+  const balanceSheetAccounts = accounts.filter(
+    (a) => a.accountClass === 'asset' || a.accountClass === 'liability',
+  );
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importers, setImporters] = useState<ImporterInfo[]>([]);
   const [selectedImporter, setSelectedImporter] = useState<string>('');
@@ -284,7 +287,7 @@ function BankingImportSection({
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
             >
               <option value="">Auto-detect from file / account mask</option>
-              {accounts.map((acc) => (
+              {balanceSheetAccounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
                   {acc.name}
                   {acc.mask ? ` (••${acc.mask})` : ''}

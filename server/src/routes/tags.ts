@@ -9,9 +9,9 @@ function listTags(): TagDto[] {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT t.id, t.name, t.color, COUNT(tt.transaction_id) AS transaction_count
+      `SELECT t.id, t.name, t.color, COUNT(et.entry_id) AS transaction_count
        FROM tags t
-       LEFT JOIN transaction_tags tt ON tt.tag_id = t.id
+       LEFT JOIN entry_tags et ON et.tag_id = t.id
        GROUP BY t.id
        ORDER BY LOWER(t.name) ASC`,
     )

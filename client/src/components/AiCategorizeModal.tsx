@@ -9,19 +9,18 @@ import {
 } from 'lucide-react';
 import { formatCents, formatIsoDateShort } from '@shared/format';
 import type {
-  AccountDto,
   AiCategorizeApplyResultDto,
   AiCategorizePreviewDto,
   AiCategorizeStatusDto,
   AiConfidence,
-  CategoryDto,
+  LedgerAccountDto,
 } from '@shared/types';
 import { api } from '../lib/api';
 
 interface AiCategorizeModalProps {
   open: boolean;
-  accounts: AccountDto[];
-  categories: CategoryDto[];
+  accounts: LedgerAccountDto[];
+  accountId?: number;
   defaultAccountId?: string;
   onClose: () => void;
   onApplied: () => void;
@@ -45,19 +44,25 @@ const CONFIDENCE_STYLES: Record<AiConfidence, { label: string; className: string
 export function AiCategorizeModal({
   open,
   accounts,
-  categories,
+  accountId,
   defaultAccountId,
   onClose,
   onApplied,
 }: AiCategorizeModalProps) {
   const bankingAccounts = useMemo(
-    () => accounts.filter((a) => a.accountType !== 'investment'),
+    () =>
+      accounts.filter(
+        (a) =>
+          (a.accountClass === 'asset' || a.accountClass === 'liability') &&
+          a.subtype !== 'investment',
+      ),
     [accounts],
   );
   const selectableCategories = useMemo(
-    () => categories.filter((c) => c.fullName !== 'Uncategorized'),
-    [categories],
+    () => accounts.filter((a) => !a.isSystem),
+    [accounts],
   );
+  const effectiveDefaultAccountId = defaultAccountId ?? (accountId ? String(accountId) : '');
 
   const [statusInfo, setStatusInfo] = useState<AiCategorizeStatusDto | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -85,9 +90,9 @@ export function AiCategorizeModal({
     setConfidenceFilter('all');
 
     const defaultIsBanking =
-      defaultAccountId &&
-      bankingAccounts.some((a) => String(a.id) === String(defaultAccountId));
-    setTargetAccountId(defaultIsBanking ? String(defaultAccountId) : '');
+      effectiveDefaultAccountId &&
+      bankingAccounts.some((a) => String(a.id) === String(effectiveDefaultAccountId));
+    setTargetAccountId(defaultIsBanking ? String(effectiveDefaultAccountId) : '');
 
     let cancelled = false;
     setStatusLoading(true);
@@ -111,7 +116,7 @@ export function AiCategorizeModal({
     return () => {
       cancelled = true;
     };
-  }, [open, defaultAccountId, bankingAccounts]);
+  }, [open, effectiveDefaultAccountId, bankingAccounts]);
 
   const confidenceCounts = useMemo(() => {
     const counts = { high: 0, medium: 0, low: 0 };

@@ -1,89 +1,132 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   CheckCircle2,
-  EyeOff,
-  Link2,
+  Plus,
+  Scale,
   Sparkles,
   Trash2,
-  Unlink,
+  Users,
   X,
 } from 'lucide-react';
 import { formatCents, parseAmountToCents } from '@shared/format';
-import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
-import { api, type TransferCandidateDto } from '../lib/api';
+import type { JournalEntryDto, LedgerAccountDto, SplitInputDto, TagDto } from '@shared/types';
+import { api } from '../lib/api';
+import { LedgerAccountSelect } from './LedgerAccountSelect';
 
 interface TransactionDrawerProps {
-  transaction: TransactionDto | null;
-  accounts: AccountDto[];
-  categories: CategoryDto[];
+  entry: JournalEntryDto | null;
+  accounts: LedgerAccountDto[];
   tags: TagDto[];
   onClose: () => void;
-  onUpdated: (tx: TransactionDto) => void;
+  onUpdated: (entry: JournalEntryDto) => void;
   onDeleted: (id: number) => void;
-  onCreateRuleFromTx: (tx: TransactionDto) => void;
+  onCreateRuleFromEntry: (entry: JournalEntryDto) => void;
+}
+
+interface EditableSplitRow {
+  key: string;
+  accountId: number | null;
+  debitInput: string;
+  creditInput: string;
+  memo: string;
+}
+
+let nextSplitRowKey = 1;
+function makeKey(): string {
+  return `s-${nextSplitRowKey++}`;
+}
+
+function parseSplitCents(debitInput: string, creditInput: string): number | null {
+  const dTrim = debitInput.trim();
+  const cTrim = creditInput.trim();
+  if (!dTrim && !cTrim) return 0;
+  try {
+    const d = dTrim ? Math.abs(parseAmountToCents(dTrim)) : 0;
+    const c = cTrim ? Math.abs(parseAmountToCents(cTrim)) : 0;
+    return d - c;
+  } catch {
+    return null;
+  }
 }
 
 export function TransactionDrawer({
-  transaction,
+  entry,
   accounts,
-  categories,
   tags,
   onClose,
   onUpdated,
   onDeleted,
-  onCreateRuleFromTx,
+  onCreateRuleFromEntry,
 }: TransactionDrawerProps) {
-  const [payee, setPayee] = useState('');
+  const [description, setDescription] = useState('');
   const [date, setDate] = useState('');
-  const [amountInput, setAmountInput] = useState('');
-  const [accountId, setAccountId] = useState<number>(0);
-  const [categoryId, setCategoryId] = useState<string>('');
-  const [isReviewed, setIsReviewed] = useState(false);
-  const [isExcluded, setIsExcluded] = useState(false);
-  const [isTransfer, setIsTransfer] = useState(false);
   const [notes, setNotes] = useState('');
+  const [isReviewed, setIsReviewed] = useState(false);
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
+  const [splitRows, setSplitRows] = useState<EditableSplitRow[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<TransferCandidateDto[]>([]);
-  const [loadingCandidates, setLoadingCandidates] = useState(false);
 
   useEffect(() => {
-    if (!transaction) return;
-    setPayee(transaction.payee);
-    setDate(transaction.date);
-    setAmountInput((transaction.amountCents / 100).toFixed(2));
-    setAccountId(transaction.accountId);
-    setCategoryId(transaction.categoryId ? String(transaction.categoryId) : '');
-    setIsReviewed(transaction.isReviewed);
-    setIsExcluded(transaction.isExcluded);
-    setIsTransfer(transaction.isTransfer);
-    setNotes(transaction.notes ?? '');
-    setSelectedTagIds(transaction.tags.map((t) => t.id));
+    if (!entry) return;
+    setDescription(entry.description);
+    setDate(entry.date);
+    setNotes(entry.notes ?? '');
+    setIsReviewed(entry.isReviewed);
+    setSelectedTagIds(entry.tags.map((t) => t.id));
+    setSplitRows(
+      entry.splits.map((s) => ({
+        key: makeKey(),
+        accountId: s.accountId,
+        debitInput: s.amountCents > 0 ? (s.amountCents / 100).toFixed(2) : '',
+        creditInput: s.amountCents < 0 ? (Math.abs(s.amountCents) / 100).toFixed(2) : '',
+        memo: s.memo ?? '',
+      })),
+    );
     setError(null);
-    setCandidates([]);
-
-    if (!transaction.transferPeer) {
-      setLoadingCandidates(true);
-      api
-        .getTransferCandidates(transaction.id)
-        .then((res) => setCandidates(res.candidates))
-        .catch(() => setCandidates([]))
-        .finally(() => setLoadingCandidates(false));
-    }
-  }, [transaction]);
+  }, [entry]);
 
   useEffect(() => {
-    if (!transaction) return;
+    if (!entry) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [transaction, onClose]);
+  }, [entry, onClose]);
 
-  if (!transaction) return null;
+  const balanceInfo = useMemo(() => {
+    let sum = 0;
+    let totalDebits = 0;
+    let totalCredits = 0;
+    let invalid = false;
+    for (const row of splitRows) {
+      const c = parseSplitCents(row.debitInput, row.creditInput);
+      if (c === null) {
+        invalid = true;
+        continue;
+      }
+      sum += c;
+      if (c > 0) totalDebits += c;
+      else if (c < 0) totalCredits += -c;
+    }
+    return { sum, totalDebits, totalCredits, invalid };
+  }, [splitRows]);
+
+  const reimbursableAccount = useMemo(
+    () =>
+      accounts.find((a) => a.subtype === 'receivable') ??
+      accounts.find((a) => a.fullName.toLowerCase().includes('reimbursable')) ??
+      null,
+    [accounts],
+  );
+
+  const imbalanceAccount = useMemo(
+    () => accounts.find((a) => a.subtype === 'imbalance') ?? null,
+    [accounts],
+  );
+
+  if (!entry) return null;
 
   const toggleTag = (tagId: number) => {
     setSelectedTagIds((prev) =>
@@ -91,73 +134,130 @@ export function TransactionDrawer({
     );
   };
 
+  const updateRow = (key: string, patch: Partial<EditableSplitRow>) => {
+    setSplitRows((prev) => prev.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  };
+
+  const addSplitRow = (presetCents = 0, accountId: number | null = null, memo = '') => {
+    setSplitRows((prev) => [
+      ...prev,
+      {
+        key: makeKey(),
+        accountId,
+        debitInput: presetCents > 0 ? (presetCents / 100).toFixed(2) : '',
+        creditInput: presetCents < 0 ? (Math.abs(presetCents) / 100).toFixed(2) : '',
+        memo,
+      },
+    ]);
+  };
+
+  const removeSplitRow = (key: string) => {
+    setSplitRows((prev) => (prev.length <= 2 ? prev : prev.filter((r) => r.key !== key)));
+  };
+
+  const handleAddBalancingSplit = () => {
+    if (balanceInfo.invalid || balanceInfo.sum === 0) return;
+    addSplitRow(-balanceInfo.sum, imbalanceAccount?.id ?? null);
+  };
+
+  // One-tap group reimbursable split (e.g. 4 friends go out to dinner)
+  const canQuickSplitGroup =
+    splitRows.length === 2 &&
+    reimbursableAccount !== null &&
+    !balanceInfo.invalid &&
+    balanceInfo.sum === 0 &&
+    balanceInfo.totalDebits > 0;
+
+  const handleGroupSplit = (ways: number) => {
+    if (!canQuickSplitGroup || !reimbursableAccount) return;
+    // Find the Debit (expense) split and Credit (bank/card) split
+    const debitIdx = splitRows.findIndex((r) => {
+      const c = parseSplitCents(r.debitInput, r.creditInput);
+      return c !== null && c > 0;
+    });
+    if (debitIdx < 0) return;
+    const totalCents = parseSplitCents(splitRows[debitIdx].debitInput, splitRows[debitIdx].creditInput)!;
+    const myShareCents = Math.round(totalCents / ways);
+    const owedCents = totalCents - myShareCents;
+
+    setSplitRows((prev) => {
+      const next = prev.map((r, idx) =>
+        idx === debitIdx
+          ? { ...r, debitInput: (myShareCents / 100).toFixed(2), creditInput: '', memo: `My 1/${ways} share` }
+          : r,
+      );
+      next.push({
+        key: makeKey(),
+        accountId: reimbursableAccount.id,
+        debitInput: (owedCents / 100).toFixed(2),
+        creditInput: '',
+        memo: `Reimbursable (${ways - 1}/${ways} owed)`,
+      });
+      return next;
+    });
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    let amountCents: number;
-    try {
-      amountCents = parseAmountToCents(amountInput);
-    } catch {
-      setError('Enter a valid amount (e.g. -42.50 or 1200.00)');
+
+    if (balanceInfo.invalid) {
+      setError('One or more split amounts are invalid numbers.');
       return;
+    }
+    if (balanceInfo.sum !== 0) {
+      setError(
+        `Splits must balance to $0.00 (currently off by ${formatCents(Math.abs(balanceInfo.sum))}).`,
+      );
+      return;
+    }
+
+    const parsedSplits: SplitInputDto[] = [];
+    for (const row of splitRows) {
+      if (!row.accountId) {
+        setError('Every split must have an account selected.');
+        return;
+      }
+      const cents = parseSplitCents(row.debitInput, row.creditInput);
+      if (cents === null) {
+        setError('Invalid split amount.');
+        return;
+      }
+      parsedSplits.push({
+        accountId: row.accountId,
+        amountCents: cents,
+        memo: row.memo.trim() || null,
+      });
     }
 
     setSaving(true);
     try {
-      const res = await api.updateTransaction(transaction.id, {
-        payee: payee.trim(),
+      const updated = await api.updateTransaction(entry.id, {
         date,
-        amountCents,
-        accountId,
-        categoryId: categoryId ? Number(categoryId) : null,
-        isReviewed,
-        isExcluded,
-        isTransfer,
+        description: description.trim(),
         notes: notes.trim() || null,
+        isReviewed,
+        splits: parsedSplits,
         tagIds: selectedTagIds,
       });
-      onUpdated(res.transaction);
+      onUpdated(updated);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save transaction');
+      setError(err instanceof Error ? err.message : 'Failed to save changes');
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    if (!window.confirm('Delete this transaction permanently?')) return;
+    if (!confirm('Delete this journal entry and all its splits permanently?')) return;
     setSaving(true);
     try {
-      await api.deleteTransaction(transaction.id);
-      onDeleted(transaction.id);
+      await api.deleteTransaction(entry.id);
+      onDeleted(entry.id);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to delete transaction');
-      setSaving(false);
-    }
-  };
-
-  const handleLinkTransfer = async (peerId: number) => {
-    setSaving(true);
-    try {
-      const res = await api.linkTransfer(transaction.id, peerId);
-      onUpdated(res.transaction);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to link transfer');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleUnlinkTransfer = async () => {
-    setSaving(true);
-    try {
-      const res = await api.unlinkTransfer(transaction.id);
-      onUpdated(res.transaction);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to unlink transfer');
-    } finally {
+      setError(err instanceof Error ? err.message : 'Failed to delete entry');
       setSaving(false);
     }
   };
@@ -165,18 +265,18 @@ export function TransactionDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-lg bg-white h-dvh shadow-2xl flex flex-col overflow-hidden">
+      <div className="relative z-10 w-full max-w-xl bg-white h-dvh shadow-2xl flex flex-col overflow-hidden">
         <div className="px-6 pb-4 safe-top border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-          <div>
-            <h2 className="text-lg font-semibold text-slate-900">Edit Transaction</h2>
-            <p className="text-xs text-slate-500 mt-0.5 truncate max-w-xs">
-              Original: {transaction.originalPayee}
+          <div className="min-w-0">
+            <h2 className="text-lg font-semibold text-slate-900">Edit Journal Entry</h2>
+            <p className="text-xs text-slate-500 mt-0.5 truncate max-w-sm">
+              Original: {entry.originalDescription}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 rounded-xl text-slate-500 hover:bg-slate-200/70 min-w-[44px] min-h-[44px] flex items-center justify-center"
+            className="p-2 rounded-xl text-slate-500 hover:bg-slate-200/70 min-w-[44px] min-h-[44px] flex items-center justify-center shrink-0"
             aria-label="Close drawer"
           >
             <X className="w-5 h-5" />
@@ -190,22 +290,20 @@ export function TransactionDrawer({
             </div>
           )}
 
-          {/* Payee */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-              Payee
-            </label>
-            <input
-              type="text"
-              required
-              value={payee}
-              onChange={(e) => setPayee(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
-            />
-          </div>
-
-          {/* Date & Amount */}
-          <div className="grid grid-cols-2 gap-3">
+          {/* Description & Date */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                Description / Payee
+              </label>
+              <input
+                type="text"
+                required
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
+              />
+            </div>
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
                 Date
@@ -215,113 +313,169 @@ export function TransactionDrawer({
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-                Amount ($)
-              </label>
-              <input
-                type="text"
-                inputMode="decimal"
-                required
-                value={amountInput}
-                onChange={(e) => setAmountInput(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm tabular-nums font-medium focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
               />
             </div>
           </div>
 
-          {/* Account */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-              Account
-            </label>
-            <select
-              value={accountId}
-              onChange={(e) => setAccountId(Number(e.target.value))}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
-            >
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name}
-                </option>
+          {/* Splits Section (GnuCash Double-Entry) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Scale className="w-4 h-4 text-slate-500" />
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  Splits ({splitRows.length})
+                </span>
+              </div>
+
+              {balanceInfo.invalid ? (
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-rose-100 text-rose-700">
+                  Invalid amount
+                </span>
+              ) : balanceInfo.sum === 0 ? (
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 tabular-nums">
+                  Balanced · {formatCents(balanceInfo.totalDebits)}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleAddBalancingSplit}
+                  className="text-xs font-semibold px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 hover:bg-amber-200 tabular-nums"
+                >
+                  Off by {formatCents(Math.abs(balanceInfo.sum))} · + Balance split
+                </button>
+              )}
+            </div>
+
+            {/* Quick Reimbursable Split helper */}
+            {canQuickSplitGroup && (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-cyan-50/70 border border-cyan-200/80 px-3 py-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-cyan-900">
+                  <Users className="w-3.5 h-3.5 text-cyan-700" />
+                  Split with friends → {reimbursableAccount.fullName}:
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {[2, 3, 4].map((ways) => (
+                    <button
+                      key={ways}
+                      type="button"
+                      onClick={() => handleGroupSplit(ways)}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-cyan-300 text-xs font-semibold text-cyan-800 hover:bg-cyan-100 min-h-[32px]"
+                    >
+                      ÷ {ways}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              {splitRows.map((row, idx) => (
+                <div
+                  key={row.key}
+                  className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 space-y-2"
+                >
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 min-w-0">
+                      <LedgerAccountSelect
+                        accounts={accounts}
+                        value={row.accountId ?? ''}
+                        onChange={(id) => updateRow(row.key, { accountId: id })}
+                        ariaLabel={`Split ${idx + 1} account`}
+                      />
+                    </div>
+                    {splitRows.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => removeSplitRow(row.key)}
+                        className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 min-w-[40px] min-h-[40px] flex items-center justify-center shrink-0"
+                        aria-label="Remove split"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                        Debit (+)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={row.debitInput}
+                        onChange={(e) =>
+                          updateRow(row.key, {
+                            debitInput: e.target.value,
+                            creditInput: e.target.value.trim() ? '' : row.creditInput,
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm tabular-nums text-right min-h-[40px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 mb-1">
+                        Credit (−)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="0.00"
+                        value={row.creditInput}
+                        onChange={(e) =>
+                          updateRow(row.key, {
+                            creditInput: e.target.value,
+                            debitInput: e.target.value.trim() ? '' : row.debitInput,
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm tabular-nums text-right min-h-[40px]"
+                      />
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    placeholder="Split memo (optional)"
+                    value={row.memo}
+                    onChange={(e) => updateRow(row.key, { memo: e.target.value })}
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-700 min-h-[36px]"
+                  />
+                </div>
               ))}
-            </select>
-          </div>
-
-          {/* Category */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-              Category
-            </label>
-            <select
-              value={categoryId}
-              onChange={(e) => setCategoryId(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
-            >
-              <option value="">Uncategorized</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>
-                  {cat.fullName}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Status Toggles */}
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => setIsReviewed((v) => !v)}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold min-h-[44px] transition-colors ${
-                isReviewed
-                  ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                  : 'bg-white border-slate-200 text-slate-600'
-              }`}
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              {isReviewed ? 'Reviewed' : 'Unreviewed'}
-            </button>
+            </div>
 
             <button
               type="button"
-              onClick={() => setIsExcluded((v) => !v)}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold min-h-[44px] transition-colors ${
-                isExcluded
-                  ? 'bg-amber-50 border-amber-300 text-amber-800'
-                  : 'bg-white border-slate-200 text-slate-600'
-              }`}
+              onClick={() => addSplitRow(-balanceInfo.sum, null)}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:border-slate-400 hover:bg-slate-50 min-h-[42px]"
             >
-              <EyeOff className="w-4 h-4" />
-              {isExcluded ? 'Excluded' : 'Included'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setIsTransfer((v) => !v)}
-              className={`flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-semibold min-h-[44px] transition-colors ${
-                isTransfer
-                  ? 'bg-slate-800 border-slate-800 text-white'
-                  : 'bg-white border-slate-200 text-slate-600'
-              }`}
-            >
-              <ArrowLeftRight className="w-4 h-4" />
-              Transfer
+              <Plus className="w-4 h-4" />
+              Add Split Line
             </button>
           </div>
+
+          {/* Reviewed Toggle */}
+          <button
+            type="button"
+            onClick={() => setIsReviewed((v) => !v)}
+            className={`w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors min-h-[44px] ${
+              isReviewed
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {isReviewed ? 'Reviewed' : 'Mark as Reviewed'}
+          </button>
 
           {/* Tags */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-              Tags
-            </label>
-            {tags.length === 0 ? (
-              <p className="text-xs text-slate-400">
-                No tags yet — create custom tags under Categories &amp; Tags.
-              </p>
-            ) : (
+          {tags.length > 0 && (
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
+                Tags
+              </label>
               <div className="flex flex-wrap gap-2">
                 {tags.map((tag) => {
                   const active = selectedTagIds.includes(tag.id);
@@ -330,109 +484,42 @@ export function TransactionDrawer({
                       key={tag.id}
                       type="button"
                       onClick={() => toggleTag(tag.id)}
-                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-all min-h-[36px] flex items-center gap-1.5 ${
+                      className={`px-3 py-1.5 rounded-full text-xs font-medium border transition-colors min-h-[36px] ${
                         active
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                       }`}
                     >
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: tag.color }}
-                      />
-                      {tag.name}
+                      #{tag.name}
                     </button>
                   );
                 })}
               </div>
-            )}
-          </div>
-
-          {/* Transfer Pair Section */}
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
-              <Link2 className="w-3.5 h-3.5" />
-              Transfer Pair
             </div>
-            {transaction.transferPeer ? (
-              <div className="flex items-center justify-between gap-2 text-sm">
-                <div>
-                  <div className="font-medium text-slate-800">
-                    Linked to {transaction.transferPeer.accountName}
-                  </div>
-                  <div className="text-xs text-slate-500 tabular-nums">
-                    {transaction.transferPeer.date} ·{' '}
-                    {formatCents(transaction.transferPeer.amountCents, { showPlus: true })}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleUnlinkTransfer}
-                  disabled={saving}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-100 flex items-center gap-1"
-                >
-                  <Unlink className="w-3.5 h-3.5" />
-                  Unlink
-                </button>
-              </div>
-            ) : loadingCandidates ? (
-              <p className="text-xs text-slate-400">Searching matching counter-transactions...</p>
-            ) : candidates.length > 0 ? (
-              <div className="space-y-1.5">
-                <p className="text-xs text-slate-500">Possible matching legs:</p>
-                {candidates.map((cand) => (
-                  <div
-                    key={cand.id}
-                    className="flex items-center justify-between gap-2 bg-white p-2.5 rounded-lg border border-slate-200 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-slate-800 truncate">
-                        {cand.accountName} · {cand.payee}
-                      </div>
-                      <div className="text-slate-500 tabular-nums">
-                        {cand.date} · {formatCents(cand.amountCents, { showPlus: true })}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleLinkTransfer(cand.id)}
-                      disabled={saving}
-                      className="shrink-0 px-2.5 py-1.5 rounded-lg bg-blue-600 text-white font-medium hover:bg-blue-700"
-                    >
-                      Link
-                    </button>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-slate-400">
-                No matching opposite-amount transaction found within ±10 days.
-              </p>
-            )}
-          </div>
+          )}
 
           {/* Notes */}
           <div>
             <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1.5">
-              Notes
+              Entry Notes
             </label>
             <textarea
-              rows={3}
+              rows={2}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Add personal notes, receipt details, split context..."
+              placeholder="Optional notes..."
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
             />
           </div>
 
-          {/* Quick Create Rule Button */}
+          {/* Create Rule shortcut */}
           <button
             type="button"
-            onClick={() => onCreateRuleFromTx(transaction)}
+            onClick={() => onCreateRuleFromEntry(entry)}
             className="w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border border-blue-200 bg-blue-50/70 text-blue-700 text-sm font-medium hover:bg-blue-100/70 min-h-[44px]"
           >
             <Sparkles className="w-4 h-4" />
-            Create Auto-Categorization Rule from Payee
+            Create Auto-Categorization Rule from Description
           </button>
 
           {/* Footer Actions */}
@@ -456,8 +543,8 @@ export function TransactionDrawer({
               </button>
               <button
                 type="submit"
-                disabled={saving}
-                className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 min-h-[44px]"
+                disabled={saving || balanceInfo.invalid || balanceInfo.sum !== 0}
+                className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-40 min-h-[44px]"
               >
                 {saving ? 'Saving...' : 'Save Changes'}
               </button>

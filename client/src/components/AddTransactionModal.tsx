@@ -1,214 +1,326 @@
-import { useState } from 'react';
-import { X } from 'lucide-react';
-import { parseAmountToCents } from '@shared/format';
-import type { AccountDto, CategoryDto, TransactionDto } from '@shared/types';
+import { useMemo, useState } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
+import { formatCents, parseAmountToCents } from '@shared/format';
+import type { JournalEntryDto, LedgerAccountDto, SplitInputDto } from '@shared/types';
 import { api } from '../lib/api';
-import { CategorySelect } from './CategorySelect';
+import { LedgerAccountSelect } from './LedgerAccountSelect';
 
 interface AddTransactionModalProps {
   open: boolean;
-  accounts: AccountDto[];
-  categories: CategoryDto[];
+  accounts: LedgerAccountDto[];
+  defaultAccountId?: number | null;
   onClose: () => void;
-  onCreated: (tx: TransactionDto) => void;
+  onCreated: (entry: JournalEntryDto) => void;
+}
+
+interface NewSplitRow {
+  key: string;
+  accountId: number | null;
+  debitInput: string;
+  creditInput: string;
+  memo: string;
+}
+
+let keySeq = 1;
+const nextKey = () => `new-${keySeq++}`;
+
+function parseRowCents(debitInput: string, creditInput: string): number | null {
+  const d = debitInput.trim();
+  const c = creditInput.trim();
+  if (!d && !c) return 0;
+  try {
+    return (d ? Math.abs(parseAmountToCents(d)) : 0) - (c ? Math.abs(parseAmountToCents(c)) : 0);
+  } catch {
+    return null;
+  }
 }
 
 export function AddTransactionModal({
   open,
   accounts,
-  categories,
+  defaultAccountId,
   onClose,
   onCreated,
 }: AddTransactionModalProps) {
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [accountId, setAccountId] = useState<number>(() => accounts[0]?.id ?? 0);
-  const [payee, setPayee] = useState('');
-  const [direction, setDirection] = useState<'outflow' | 'inflow'>('outflow');
-  const [amountInput, setAmountInput] = useState('');
-  const [categoryId, setCategoryId] = useState<number | null>(null);
+  const today = new Date().toISOString().slice(0, 10);
+  const defaultBank =
+    accounts.find((a) => a.id === defaultAccountId) ??
+    accounts.find((a) => a.accountClass === 'asset' || a.accountClass === 'liability') ??
+    null;
+  const defaultExpense = accounts.find((a) => a.accountClass === 'expense') ?? null;
+
+  const [date, setDate] = useState(today);
+  const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
+  const [splits, setSplits] = useState<NewSplitRow[]>(() => [
+    { key: nextKey(), accountId: defaultBank?.id ?? null, debitInput: '', creditInput: '', memo: '' },
+    { key: nextKey(), accountId: defaultExpense?.id ?? null, debitInput: '', creditInput: '', memo: '' },
+  ]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const balance = useMemo(() => {
+    let sum = 0;
+    let totalDebits = 0;
+    let invalid = false;
+    for (const r of splits) {
+      const c = parseRowCents(r.debitInput, r.creditInput);
+      if (c === null) {
+        invalid = true;
+        continue;
+      }
+      sum += c;
+      if (c > 0) totalDebits += c;
+    }
+    return { sum, totalDebits, invalid };
+  }, [splits]);
+
   if (!open) return null;
 
-  const effectiveAccountId = accountId || accounts[0]?.id || 0;
+  const updateRow = (key: string, patch: Partial<NewSplitRow>) => {
+    setSplits((prev) => {
+      const next = prev.map((r) => (r.key === key ? { ...r, ...patch } : r));
+      // Auto-balance 2-row entries when typing the first row's amount
+      if (next.length === 2 && (patch.debitInput !== undefined || patch.creditInput !== undefined)) {
+        const editedIdx = next.findIndex((r) => r.key === key);
+        const otherIdx = editedIdx === 0 ? 1 : 0;
+        const c = parseRowCents(next[editedIdx].debitInput, next[editedIdx].creditInput);
+        if (c !== null && c !== 0) {
+          next[otherIdx] = {
+            ...next[otherIdx],
+            debitInput: c < 0 ? (Math.abs(c) / 100).toFixed(2) : '',
+            creditInput: c > 0 ? (c / 100).toFixed(2) : '',
+          };
+        }
+      }
+      return next;
+    });
+  };
+
+  const addRow = () => {
+    const preset = balance.invalid ? 0 : -balance.sum;
+    setSplits((prev) => [
+      ...prev,
+      {
+        key: nextKey(),
+        accountId: null,
+        debitInput: preset > 0 ? (preset / 100).toFixed(2) : '',
+        creditInput: preset < 0 ? (Math.abs(preset) / 100).toFixed(2) : '',
+        memo: '',
+      },
+    ]);
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!effectiveAccountId) {
-      setError('Create an account first before adding a transaction.');
+
+    if (balance.invalid || balance.sum !== 0 || balance.totalDebits === 0) {
+      setError('Enter balanced non-zero Debit and Credit splits (sum must equal $0.00).');
       return;
     }
 
-    let rawCents: number;
-    try {
-      rawCents = Math.abs(parseAmountToCents(amountInput));
-    } catch {
-      setError('Enter a valid amount (e.g. 24.50).');
-      return;
+    const payloadSplits: SplitInputDto[] = [];
+    for (const r of splits) {
+      if (!r.accountId) {
+        setError('Every split must have an account selected.');
+        return;
+      }
+      const cents = parseRowCents(r.debitInput, r.creditInput);
+      if (cents === null) {
+        setError('Invalid amount.');
+        return;
+      }
+      payloadSplits.push({
+        accountId: r.accountId,
+        amountCents: cents,
+        memo: r.memo.trim() || null,
+      });
     }
-
-    const signedCents = direction === 'outflow' ? -rawCents : rawCents;
 
     setSaving(true);
     try {
-      const res = await api.createTransaction({
-        accountId: effectiveAccountId,
+      const created = await api.createTransaction({
         date,
-        payee: payee.trim(),
-        amountCents: signedCents,
-        categoryId,
+        description: description.trim(),
         notes: notes.trim() || null,
         isReviewed: true,
+        splits: payloadSplits,
       });
-      setPayee('');
-      setAmountInput('');
+      onCreated(created);
+      setDescription('');
       setNotes('');
-      onCreated(res.transaction);
+      setSplits([
+        { key: nextKey(), accountId: defaultBank?.id ?? null, debitInput: '', creditInput: '', memo: '' },
+        { key: nextKey(), accountId: defaultExpense?.id ?? null, debitInput: '', creditInput: '', memo: '' },
+      ]);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create transaction');
+      setError(err instanceof Error ? err.message : 'Failed to create journal entry');
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[1px]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-[1px] p-4">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-md rounded-2xl bg-white shadow-2xl">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
-          <h2 className="text-lg font-semibold text-slate-900">Add Transaction</h2>
+      <div className="relative z-10 w-full max-w-lg max-h-[92dvh] bg-white rounded-2xl shadow-2xl overflow-hidden flex flex-col">
+        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-slate-900">New Journal Entry</h2>
           <button
             type="button"
             onClick={onClose}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+            className="p-2 rounded-xl text-slate-500 hover:bg-slate-100 min-w-[44px] min-h-[44px] flex items-center justify-center"
+            aria-label="Close"
           >
-            <X className="h-5 w-5" />
+            <X className="w-5 h-5" />
           </button>
         </div>
-        <form onSubmit={handleSubmit} className="space-y-4 p-5">
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-700">
               {error}
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-100 p-1">
-            <button
-              type="button"
-              onClick={() => setDirection('outflow')}
-              className={`min-h-10 rounded-lg text-sm font-medium transition ${
-                direction === 'outflow'
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Expense (-)
-            </button>
-            <button
-              type="button"
-              onClick={() => setDirection('inflow')}
-              className={`min-h-10 rounded-lg text-sm font-medium transition ${
-                direction === 'inflow'
-                  ? 'bg-white text-emerald-700 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Income / Refund (+)
-            </button>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">Date</label>
-              <input
-                type="date"
-                value={date}
-                onChange={(e) => setDate(e.target.value)}
-                required
-                className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-500">Amount ($)</label>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                Description / Payee
+              </label>
               <input
                 type="text"
-                inputMode="decimal"
-                placeholder="0.00"
-                value={amountInput}
-                onChange={(e) => setAmountInput(e.target.value)}
                 required
-                className="tabular-nums w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm font-medium"
+                placeholder="e.g. Trader Joe's, Dinner Split, CC Payment"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+                Date
+              </label>
+              <input
+                type="date"
+                required
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
               />
             </div>
           </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">Payee</label>
-            <input
-              type="text"
-              placeholder="e.g. Trader Joe's"
-              value={payee}
-              onChange={(e) => setPayee(e.target.value)}
-              required
-              className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
-            />
-          </div>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Splits (Debit = +, Credit = −)
+              </span>
+              {balance.invalid ? (
+                <span className="text-xs font-semibold text-rose-600">Invalid amount</span>
+              ) : balance.sum === 0 && balance.totalDebits > 0 ? (
+                <span className="text-xs font-semibold text-emerald-700 tabular-nums">
+                  Balanced · {formatCents(balance.totalDebits)}
+                </span>
+              ) : (
+                <span className="text-xs font-semibold text-amber-700 tabular-nums">
+                  {balance.sum === 0
+                    ? 'Enter amounts'
+                    : `Off by ${formatCents(Math.abs(balance.sum))}`}
+                </span>
+              )}
+            </div>
 
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">Account</label>
-            <select
-              value={effectiveAccountId}
-              onChange={(e) => setAccountId(Number(e.target.value))}
-              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm"
+            {splits.map((row, idx) => (
+              <div key={row.key} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <LedgerAccountSelect
+                      accounts={accounts}
+                      value={row.accountId ?? ''}
+                      onChange={(id) => updateRow(row.key, { accountId: id })}
+                      ariaLabel={`Split ${idx + 1} account`}
+                    />
+                  </div>
+                  {splits.length > 2 && (
+                    <button
+                      type="button"
+                      onClick={() => setSplits((prev) => prev.filter((r) => r.key !== row.key))}
+                      className="p-2 rounded-xl text-slate-400 hover:text-rose-600 min-w-[40px] min-h-[40px] flex items-center justify-center"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Debit (+)"
+                    value={row.debitInput}
+                    onChange={(e) =>
+                      updateRow(row.key, {
+                        debitInput: e.target.value,
+                        creditInput: e.target.value.trim() ? '' : row.creditInput,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm tabular-nums text-right min-h-[40px]"
+                  />
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Credit (−)"
+                    value={row.creditInput}
+                    onChange={(e) =>
+                      updateRow(row.key, {
+                        creditInput: e.target.value,
+                        debitInput: e.target.value.trim() ? '' : row.debitInput,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-sm tabular-nums text-right min-h-[40px]"
+                  />
+                </div>
+              </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={addRow}
+              className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-dashed border-slate-300 text-xs font-semibold text-slate-600 hover:bg-slate-50 min-h-[40px]"
             >
-              {accounts.map((acc) => (
-                <option key={acc.id} value={acc.id}>
-                  {acc.name}
-                </option>
-              ))}
-            </select>
+              <Plus className="w-4 h-4" />
+              Add Split Line
+            </button>
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">Category</label>
-            <CategorySelect
-              categories={categories}
-              value={categoryId}
-              onChange={setCategoryId}
-              allowEmpty
-              emptyLabel="Uncategorized"
-            />
-          </div>
-
-          <div>
-            <label className="mb-1 block text-xs font-medium text-slate-500">Notes</label>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-1">
+              Notes (optional)
+            </label>
             <input
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Optional note"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm min-h-[44px]"
             />
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="pt-2 flex justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-11 rounded-xl border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="px-4 py-2.5 rounded-xl border border-slate-300 text-sm font-medium text-slate-700 hover:bg-slate-50 min-h-[44px]"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={saving}
-              className="min-h-11 rounded-xl bg-slate-900 px-5 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              disabled={saving || balance.invalid || balance.sum !== 0 || balance.totalDebits === 0}
+              className="px-5 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-40 min-h-[44px]"
             >
-              {saving ? 'Adding...' : 'Add Transaction'}
+              {saving ? 'Adding...' : 'Add Entry'}
             </button>
           </div>
         </form>

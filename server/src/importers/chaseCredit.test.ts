@@ -21,12 +21,12 @@ describe('Chase Credit Card CSV importer', () => {
     const db = openDatabase(':memory:');
     const accInfo = db
       .prepare(
-        `INSERT INTO accounts (name, institution, account_type, mask) VALUES ('United Explorer', 'Chase', 'credit_card', '6844')`,
+        `INSERT INTO ledger_accounts (name, full_name, account_class, subtype, institution, mask)
+         VALUES ('United Explorer', 'United Explorer', 'liability', 'credit_card', 'Chase', '6844')`,
       )
       .run();
     const accountId = Number(accInfo.lastInsertRowid);
 
-    // Works both via auto-matching mask 6844 and via explicit accountId override
     const previewAuto = previewImport(db, {
       content: CHASE_SAMPLE,
       filename: 'Chase6844_Activity_20261213.csv',
@@ -43,24 +43,33 @@ describe('Chase Credit Card CSV importer', () => {
     expect(commit1.accountsCreated).toBe(0);
     expect(commit1.batch.rowsImported).toBe(4);
 
-    // Food & Drink mapped to Dining & Drinks; Payment marked as transfer & excluded
+    // Food & Drink mapped to Dining & Drinks expense offset split
     const pizza = db
       .prepare(
-        `SELECT c.full_name, t.amount_cents, t.is_transfer FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.payee = 'LOCAL PIZZA'`,
+        `SELECT ao.full_name, sb.amount_cents
+         FROM journal_entries e
+         JOIN splits sb ON sb.entry_id = e.id AND sb.account_id = ?
+         JOIN splits so ON so.entry_id = e.id AND so.id != sb.id
+         JOIN ledger_accounts ao ON ao.id = so.account_id
+         WHERE e.description = 'LOCAL PIZZA'`,
       )
-      .get() as { full_name: string; amount_cents: number; is_transfer: number };
+      .get(accountId) as { full_name: string; amount_cents: number };
     expect(pizza.full_name).toBe('Dining & Drinks');
     expect(pizza.amount_cents).toBe(-1800);
-    expect(pizza.is_transfer).toBe(0);
 
+    // Unmatched CC payment routes to Equity:Imbalance until paired with checking leg
     const payment = db
       .prepare(
-        `SELECT c.full_name, t.is_transfer, t.is_excluded FROM transactions t JOIN categories c ON c.id = t.category_id WHERE t.payee LIKE 'AUTOMATIC PAYMENT%'`,
+        `SELECT ao.full_name, sb.amount_cents
+         FROM journal_entries e
+         JOIN splits sb ON sb.entry_id = e.id AND sb.account_id = ?
+         JOIN splits so ON so.entry_id = e.id AND so.id != sb.id
+         JOIN ledger_accounts ao ON ao.id = so.account_id
+         WHERE e.description LIKE 'AUTOMATIC PAYMENT%'`,
       )
-      .get() as { full_name: string; is_transfer: number; is_excluded: number };
-    expect(payment.full_name).toBe('Transfer:Credit Card Payment');
-    expect(payment.is_transfer).toBe(1);
-    expect(payment.is_excluded).toBe(1);
+      .get(accountId) as { full_name: string; amount_cents: number };
+    expect(payment.full_name).toBe('Equity:Imbalance');
+    expect(payment.amount_cents).toBe(25000);
 
     // Re-importing into the same accountId skips all 4 rows cleanly
     const commit2 = commitImport(db, {

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  FolderTree,
   Landmark,
   LayoutDashboard,
   ListOrdered,
@@ -12,11 +11,10 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { AccountDto, CategoryDto, TagDto, TransactionDto } from '@shared/types';
+import type { JournalEntryDto, LedgerAccountDto, TagDto } from '@shared/types';
 import { api, type HealthInfo, type TransactionQueryParams } from './lib/api';
 import { buildUrl, navigate, useRouter, type TabKey } from './lib/router';
 import { AccountsPage } from './pages/AccountsPage';
-import { CategoriesPage } from './pages/CategoriesPage';
 import { ImportPage } from './pages/ImportPage';
 import { InvestmentsPage } from './pages/InvestmentsPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -25,12 +23,11 @@ import { TransactionsPage } from './pages/TransactionsPage';
 
 const NAV_ITEMS: Array<{ key: TabKey; label: string; shortLabel: string; icon: typeof LayoutDashboard }> = [
   { key: 'overview', label: 'Overview', shortLabel: 'Overview', icon: LayoutDashboard },
-  { key: 'transactions', label: 'Transactions', shortLabel: 'Txns', icon: ListOrdered },
+  { key: 'transactions', label: 'Ledger', shortLabel: 'Ledger', icon: ListOrdered },
   { key: 'investments', label: 'Investments', shortLabel: 'Invest', icon: TrendingUp },
-  { key: 'accounts', label: 'Accounts', shortLabel: 'Accounts', icon: Landmark },
-  { key: 'categories', label: 'Categories & Tags', shortLabel: 'Categories', icon: FolderTree },
+  { key: 'accounts', label: 'Chart of Accounts', shortLabel: 'Accounts', icon: Landmark },
   { key: 'rules', label: 'Rules', shortLabel: 'Rules', icon: Sparkles },
-  { key: 'import', label: 'Import CSV', shortLabel: 'Import', icon: Upload },
+  { key: 'import', label: 'Import', shortLabel: 'Import', icon: Upload },
 ];
 
 function formatBuildTime(iso: string | null): string {
@@ -59,11 +56,10 @@ export function App() {
   const route = useRouter();
   const activeTab = route.tab;
 
-  const [accounts, setAccounts] = useState<AccountDto[]>([]);
-  const [categories, setCategories] = useState<CategoryDto[]>([]);
+  const [accounts, setAccounts] = useState<LedgerAccountDto[]>([]);
   const [tags, setTags] = useState<TagDto[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
-  const [ruleDraftTx, setRuleDraftTx] = useState<TransactionDto | null>(null);
+  const [ruleDraftEntry, setRuleDraftEntry] = useState<JournalEntryDto | null>(null);
   const [buildInfo, setBuildInfo] = useState<HealthInfo | null>(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readInitialSidebarCollapsed);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -107,13 +103,8 @@ export function App() {
 
   const loadReferenceData = useCallback(async () => {
     try {
-      const [accRes, catRes, tagRes] = await Promise.all([
-        api.listAccounts(),
-        api.listCategories(),
-        api.listTags(),
-      ]);
+      const [accRes, tagRes] = await Promise.all([api.listAccounts(), api.listTags()]);
       setAccounts(accRes.accounts);
-      setCategories(catRes.categories);
       setTags(tagRes.tags);
     } catch (err) {
       console.error('Failed to load reference data:', err);
@@ -142,7 +133,7 @@ export function App() {
     const url = buildUrl('transactions', {
       q: filters.q,
       accountId: filters.accountId,
-      categoryId: filters.categoryId,
+      offsetAccountId: filters.offsetAccountId ?? filters.categoryId,
       tagId: filters.tagId,
       startDate: filters.startDate,
       endDate: filters.endDate,
@@ -154,8 +145,8 @@ export function App() {
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
   }, []);
 
-  const handleCreateRuleFromTx = useCallback((tx: TransactionDto) => {
-    setRuleDraftTx(tx);
+  const handleCreateRuleFromEntry = useCallback((entry: JournalEntryDto) => {
+    setRuleDraftEntry(entry);
     const fromDrawer = Boolean(
       window.history.state && (window.history.state as { drawer?: boolean }).drawer,
     );
@@ -376,9 +367,8 @@ export function App() {
           <TransactionsPage
             search={route.search}
             accounts={accounts}
-            categories={categories}
             tags={tags}
-            onCreateRuleFromTx={handleCreateRuleFromTx}
+            onCreateRuleFromEntry={handleCreateRuleFromEntry}
             onDataChanged={bumpRefresh}
           />
         )}
@@ -402,32 +392,21 @@ export function App() {
         {activeTab === 'accounts' && (
           <AccountsPage
             accounts={accounts}
+            tags={tags}
             onRefresh={bumpRefresh}
             onSelectAccount={(accountId) =>
               navigateToTransactions({ accountId, status: 'all' })
             }
-          />
-        )}
-
-        {activeTab === 'categories' && (
-          <CategoriesPage
-            categories={categories}
-            tags={tags}
-            onRefresh={bumpRefresh}
-            onViewCategoryTransactions={(categoryId) =>
-              navigateToTransactions({ categoryId, status: 'all' })
-            }
-            onViewTagTransactions={(tagId) => navigateToTransactions({ tagId, status: 'all' })}
+            onSelectTag={(tagId) => navigateToTransactions({ tagId, status: 'all' })}
           />
         )}
 
         {activeTab === 'rules' && (
           <RulesPage
             accounts={accounts}
-            categories={categories}
             tags={tags}
-            draftFromTx={ruleDraftTx}
-            onClearDraft={() => setRuleDraftTx(null)}
+            draftFromEntry={ruleDraftEntry}
+            onClearDraft={() => setRuleDraftEntry(null)}
             onDataChanged={bumpRefresh}
           />
         )}
@@ -443,7 +422,7 @@ export function App() {
 
       {/* Compact / iPad Portrait Bottom Tab Bar */}
       <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 safe-bottom">
-        <div className="grid grid-cols-7 max-w-2xl mx-auto">
+        <div className="grid grid-cols-6 max-w-2xl mx-auto">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.key;

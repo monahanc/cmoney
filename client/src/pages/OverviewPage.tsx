@@ -25,7 +25,7 @@ import {
 } from 'recharts';
 import { formatCents, formatMonthLabel } from '@shared/format';
 import type { AccountType, OverviewData } from '@shared/types';
-import { api, type TransactionQuery } from '../lib/api';
+import { api, type TransactionQueryParams } from '../lib/api';
 import { buildUrl, navigate } from '../lib/router';
 
 type PeriodPreset = 'month' | '3m' | '6m' | 'ytd' | '12m' | 'all';
@@ -44,7 +44,7 @@ function parseOverviewSearch(search: string): { preset: PeriodPreset; month: str
 interface OverviewPageProps {
   search: string;
   refreshKey: number;
-  onJumpToTransactions: (filter: Partial<TransactionQuery>) => void;
+  onJumpToTransactions: (filter: Partial<TransactionQueryParams>) => void;
   onNavigateAccounts: () => void;
   onNavigateInvestments: () => void;
 }

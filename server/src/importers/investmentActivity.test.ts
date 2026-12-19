@@ -93,24 +93,21 @@ describe('Unified banking + investment transactions ledger', () => {
     // E*TRADE -$2,500 linked to Schwab +$2,500 automatically!
     expect(etradeRes.transfersMatched).toBe(1);
 
-    // Banking row was auto-marked as Transfer:Investment Transfer & excluded
-    const bankWire = db
+    // Banking wire & Advisors deposit merged into a single balanced 2-split journal entry
+    const wireSplits = db
       .prepare(
-        `SELECT t.is_transfer, t.is_excluded, t.transfer_pair_id, c.full_name
-         FROM transactions t
-         LEFT JOIN categories c ON c.id = t.category_id
-         WHERE t.payee = 'Brokerage Wire'`,
+        `SELECT a.name, s.amount_cents
+         FROM journal_entries e
+         JOIN splits s ON s.entry_id = e.id
+         JOIN ledger_accounts a ON a.id = s.account_id
+         WHERE e.description = 'Brokerage Wire'
+         ORDER BY s.amount_cents ASC`,
       )
-      .get() as {
-      is_transfer: number;
-      is_excluded: number;
-      transfer_pair_id: number | null;
-      full_name: string;
-    };
-    expect(bankWire.is_transfer).toBe(1);
-    expect(bankWire.is_excluded).toBe(1);
-    expect(bankWire.transfer_pair_id).not.toBeNull();
-    expect(bankWire.full_name).toBe('Transfer:Investment Transfer');
+      .all() as Array<{ name: string; amount_cents: number }>;
+    expect(wireSplits).toEqual([
+      { name: 'Checking - 9999', amount_cents: -500000 },
+      { name: 'U.S. Bancorp Advisors — Advisory ...2222', amount_cents: 500000 },
+    ]);
 
     // Forward roll-up: Dec 15 Buy of 5 ACME @ $160 updates ACME from 10 -> 15 shares ($2,400) and Cash $2,000 -> $1,200
     const invOverview = getInvestmentsOverview(db);

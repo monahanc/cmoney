@@ -10,6 +10,8 @@ import type {
   CategoryKind,
 } from '../../../shared/types.js';
 import type { DbInstance } from '../db/database.js';
+import { getSystemLedgerAccounts } from '../db/database.js';
+import { reassignEntryOffsetAccount } from './ledger.js';
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
 const MAX_HISTORY_ROWS = 5000;
@@ -195,18 +197,20 @@ const SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 export function countUncategorizedBanking(db: DbInstance, accountId?: number): number {
-  const whereExtra = accountId ? 'AND t.account_id = ?' : '';
+  const sys = getSystemLedgerAccounts(db);
+  const whereExtra = accountId ? 'AND sb.account_id = ?' : '';
   const row = db
     .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM transactions t
-       JOIN accounts a ON a.id = t.account_id
-       LEFT JOIN categories c ON c.id = t.category_id
-       WHERE a.account_type != 'investment'
-         AND (t.category_id IS NULL OR c.full_name = 'Uncategorized')
+      `SELECT COUNT(DISTINCT e.id) AS cnt
+       FROM journal_entries e
+       JOIN splits sb ON sb.entry_id = e.id
+       JOIN ledger_accounts ab ON ab.id = sb.account_id
+       JOIN splits si ON si.entry_id = e.id AND si.account_id = ?
+       WHERE ab.account_class IN ('asset', 'liability')
+         AND ab.subtype != 'investment'
          ${whereExtra}`,
     )
-    .get(...(accountId ? [accountId] : [])) as { cnt: number };
+    .get(...(accountId ? [sys.imbalanceId, accountId] : [sys.imbalanceId])) as { cnt: number };
   return row.cnt;
 }
 
@@ -281,39 +285,51 @@ export function buildCategorizationContext(
   db: DbInstance,
   options: CategorizePreviewOptions = {},
 ) {
+  const sys = getSystemLedgerAccounts(db);
+
   const categories = db
     .prepare(
-      `SELECT id, full_name, kind, color
-       FROM categories
-       WHERE full_name != 'Uncategorized'
-       ORDER BY full_name ASC`,
+      `SELECT id, full_name,
+              CASE
+                WHEN account_class = 'income' THEN 'income'
+                WHEN account_class = 'expense' THEN 'expense'
+                ELSE 'transfer'
+              END AS kind,
+              color
+       FROM ledger_accounts
+       WHERE id != ?
+         AND is_system = 0
+         AND account_class IN ('expense', 'income', 'asset', 'liability')
+       ORDER BY account_class ASC, full_name ASC`,
     )
-    .all() as CategoryRow[];
+    .all(sys.imbalanceId) as CategoryRow[];
 
   const enabledRules = db
     .prepare(
-      `SELECT r.name, r.match_field, r.match_type, r.match_value, r.set_category_id,
-              c.full_name AS category_full_name
+      `SELECT r.name, r.match_field, r.match_type, r.match_value,
+              r.set_offset_account_id AS set_category_id,
+              oa.full_name AS category_full_name
        FROM categorization_rules r
-       LEFT JOIN categories c ON c.id = r.set_category_id
+       LEFT JOIN ledger_accounts oa ON oa.id = r.set_offset_account_id
        WHERE r.enabled = 1
        ORDER BY r.priority ASC, r.id ASC`,
     )
     .all() as RuleRow[];
 
   const conditions: string[] = [
-    `a.account_type != 'investment'`,
-    `(t.category_id IS NULL OR c.full_name = 'Uncategorized')`,
+    `ab.account_class IN ('asset', 'liability')`,
+    `ab.subtype != 'investment'`,
+    `si.account_id = ?`,
   ];
-  const params: unknown[] = [];
+  const params: unknown[] = [sys.imbalanceId];
 
   if (options.accountId) {
-    conditions.push('t.account_id = ?');
+    conditions.push('sb.account_id = ?');
     params.push(options.accountId);
   }
   if (options.transactionIds && options.transactionIds.length > 0) {
     const placeholders = options.transactionIds.map(() => '?').join(',');
-    conditions.push(`t.id IN (${placeholders})`);
+    conditions.push(`e.id IN (${placeholders})`);
     params.push(...options.transactionIds);
   }
 
@@ -324,32 +340,44 @@ export function buildCategorizationContext(
 
   const uncategorized = db
     .prepare(
-      `SELECT t.id, t.account_id, a.name AS account_name, a.account_type,
-              t.date, t.payee, t.original_payee, t.amount_cents, t.notes,
-              t.is_transfer, t.is_excluded
-       FROM transactions t
-       JOIN accounts a ON a.id = t.account_id
-       LEFT JOIN categories c ON c.id = t.category_id
+      `SELECT e.id, sb.account_id, ab.name AS account_name, ab.subtype AS account_type,
+              e.date, e.description AS payee, e.original_description AS original_payee,
+              sb.amount_cents, e.notes, 0 AS is_transfer, 0 AS is_excluded
+       FROM journal_entries e
+       JOIN splits sb ON sb.entry_id = e.id
+       JOIN ledger_accounts ab ON ab.id = sb.account_id
+       JOIN splits si ON si.entry_id = e.id AND si.id != sb.id
        WHERE ${conditions.join(' AND ')}
-       ORDER BY t.date DESC, t.id DESC
+       GROUP BY e.id
+       ORDER BY e.date DESC, e.id DESC
        ${limitClause}`,
     )
     .all(...params) as UncategorizedRow[];
 
   const history = db
     .prepare(
-      `SELECT t.date, t.payee, t.original_payee, t.amount_cents,
-              a.name AS account_name,
-              c.id AS category_id, c.full_name AS category_full_name, c.kind AS category_kind
-       FROM transactions t
-       JOIN accounts a ON a.id = t.account_id
-       JOIN categories c ON c.id = t.category_id
-       WHERE a.account_type != 'investment'
-         AND c.full_name != 'Uncategorized'
-       ORDER BY t.date DESC, t.id DESC
+      `SELECT e.date, e.description AS payee, e.original_description AS original_payee,
+              sb.amount_cents, ab.name AS account_name,
+              ao.id AS category_id, ao.full_name AS category_full_name,
+              CASE
+                WHEN ao.account_class = 'income' THEN 'income'
+                WHEN ao.account_class = 'expense' THEN 'expense'
+                ELSE 'transfer'
+              END AS category_kind
+       FROM journal_entries e
+       JOIN splits sb ON sb.entry_id = e.id
+       JOIN ledger_accounts ab ON ab.id = sb.account_id
+       JOIN splits so ON so.entry_id = e.id AND so.id != sb.id
+       JOIN ledger_accounts ao ON ao.id = so.account_id
+       WHERE ab.account_class IN ('asset', 'liability')
+         AND ab.subtype != 'investment'
+         AND ao.id != ?
+         AND ao.is_system = 0
+         AND ao.account_class IN ('expense', 'income')
+       ORDER BY e.date DESC, e.id DESC
        LIMIT ?`,
     )
-    .all(MAX_HISTORY_ROWS) as HistoryRow[];
+    .all(sys.imbalanceId, MAX_HISTORY_ROWS) as HistoryRow[];
 
   // Build normalized-payee index, token index, and representative per-category profiles
   const exactByNormPayee = new Map<
@@ -726,55 +754,32 @@ export function applyAiCategorization(
     };
   }
 
-  const categories = db
-    .prepare(`SELECT id, full_name, kind FROM categories WHERE full_name != 'Uncategorized'`)
-    .all() as Array<{ id: number; full_name: string; kind: CategoryKind }>;
-  const catById = new Map(categories.map((c) => [c.id, c]));
+  const sys = getSystemLedgerAccounts(db);
+  const validAccounts = db
+    .prepare(`SELECT id FROM ledger_accounts WHERE id != ? AND is_system = 0`)
+    .all(sys.imbalanceId) as Array<{ id: number }>;
+  const validIds = new Set(validAccounts.map((a) => a.id));
 
   for (const a of assignments) {
-    if (!catById.has(a.categoryId)) {
-      throw new Error(`Invalid or Uncategorized categoryId: ${a.categoryId}`);
+    if (!validIds.has(a.categoryId)) {
+      throw new Error(`Invalid or Imbalance offset account ID: ${a.categoryId}`);
     }
   }
 
   let updatedCount = 0;
-  const selectTx = db.prepare('SELECT id, is_transfer, is_excluded FROM transactions WHERE id = ?');
-  const updateTx = db.prepare(
-    `UPDATE transactions
-     SET category_id = ?,
-         is_transfer = ?,
-         is_excluded = ?,
-         is_reviewed = CASE WHEN ? = 1 THEN 1 ELSE is_reviewed END,
-         updated_at = datetime('now')
-     WHERE id = ?`,
+  const markReviewedStmt = db.prepare(
+    `UPDATE journal_entries SET is_reviewed = 1, updated_at = datetime('now') WHERE id = ?`,
   );
 
   const run = db.transaction(() => {
-    const markReviewedFlag = options.markReviewed ? 1 : 0;
     for (const a of assignments) {
-      const existing = selectTx.get(a.transactionId) as
-        | { id: number; is_transfer: number; is_excluded: number }
-        | undefined;
-      if (!existing) continue;
-
-      const cat = catById.get(a.categoryId)!;
-      let nextTransfer = existing.is_transfer;
-      let nextExcluded = existing.is_excluded;
-      if (cat.kind === 'transfer') {
-        nextTransfer = 1;
-        nextExcluded = 1;
-      } else if (existing.is_transfer === 1) {
-        nextTransfer = 0;
+      const changed = reassignEntryOffsetAccount(db, a.transactionId, a.categoryId);
+      if (changed) {
+        if (options.markReviewed) {
+          markReviewedStmt.run(a.transactionId);
+        }
+        updatedCount++;
       }
-
-      const info = updateTx.run(
-        cat.id,
-        nextTransfer,
-        nextExcluded,
-        markReviewedFlag,
-        a.transactionId,
-      );
-      updatedCount += info.changes;
     }
   });
   run();
