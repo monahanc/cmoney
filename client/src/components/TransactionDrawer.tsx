@@ -74,6 +74,15 @@ export function TransactionDrawer({
     }
   }, [transaction]);
 
+  useEffect(() => {
+    if (!transaction) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [transaction, onClose]);
+
   if (!transaction) return null;
 
   const toggleTag = (tagId: number) => {
@@ -156,8 +165,8 @@ export function TransactionDrawer({
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]">
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-lg bg-white h-full shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+      <div className="relative z-10 w-full max-w-lg bg-white h-dvh shadow-2xl flex flex-col overflow-hidden">
+        <div className="px-6 pb-4 safe-top border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
           <div>
             <h2 className="text-lg font-semibold text-slate-900">Edit Transaction</h2>
             <p className="text-xs text-slate-500 mt-0.5 truncate max-w-xs">
@@ -427,7 +436,7 @@ export function TransactionDrawer({
           </button>
 
           {/* Footer Actions */}
-          <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-3">
+          <div className="pt-2 pb-2 safe-bottom border-t border-slate-200 flex items-center justify-between gap-3">
             <button
               type="button"
               onClick={handleDelete}

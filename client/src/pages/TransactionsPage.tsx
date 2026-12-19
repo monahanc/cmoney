@@ -501,7 +501,7 @@ export function TransactionsPage({
         </div>
 
         {/* Status Quick Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
           {STATUS_PILLS.map((pill) => (
             <button
               key={pill.id}
@@ -510,7 +510,7 @@ export function TransactionsPage({
                 setStatus(pill.id);
                 setOffset(0);
               }}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors min-h-[34px] ${
+              className={`px-3.5 py-2 rounded-full text-xs font-semibold whitespace-nowrap transition-colors min-h-[40px] ${
                 status === pill.id
                   ? 'bg-blue-600 text-white'
                   : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
@@ -523,7 +523,7 @@ export function TransactionsPage({
             <button
               type="button"
               onClick={resetAllFilters}
-              className="px-3 py-1.5 rounded-full text-xs font-medium text-rose-600 hover:bg-rose-50 whitespace-nowrap min-h-[34px]"
+              className="px-3.5 py-2 rounded-full text-xs font-medium text-rose-600 hover:bg-rose-50 whitespace-nowrap min-h-[40px]"
             >
               Reset all
             </button>
@@ -608,7 +608,7 @@ export function TransactionsPage({
 
       {/* Bulk Action Bar */}
       {selectedIds.size > 0 && (
-        <div className="bg-slate-900 text-white rounded-2xl p-3.5 shadow-lg flex flex-wrap items-center gap-2.5">
+        <div className="sticky top-16 lg:top-4 z-20 bg-slate-900/95 backdrop-blur-md text-white rounded-2xl p-3.5 shadow-lg flex flex-wrap items-center gap-2.5">
           <span className="text-sm font-semibold px-2 tabular-nums">
             {selectedIds.size} selected
           </span>
