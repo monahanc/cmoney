@@ -186,6 +186,14 @@ export function initializeSchema(db: Database.Database): void {
       unvested_qty REAL
     );
 
+    CREATE TABLE IF NOT EXISTS transaction_dedup_aliases (
+      dedup_hash TEXT PRIMARY KEY,
+      transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+      import_source TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_tx_dedup_aliases_tx ON transaction_dedup_aliases(transaction_id);
     CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_account_date ON transactions(account_id, date DESC);
     CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id);

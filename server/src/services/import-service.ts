@@ -8,9 +8,143 @@ import {
 } from '../../../shared/types.js';
 import type { DbInstance } from '../db/database.js';
 import { detectImporter, getImporter } from '../importers/registry.js';
-import { computeDedupHash, type TransactionImporter } from '../importers/types.js';
+import { computeDedupHash, type ParsedTransaction, type TransactionImporter } from '../importers/types.js';
+import {
+  findDuplicateMatches,
+  type ExistingTxForDedup,
+  type IncomingTxForDedup,
+} from './import-dedup.js';
 import { evaluateRules, getEnabledRules } from './rules.js';
 import { matchTransfers } from './transfers.js';
+
+interface ExistingAccountRow {
+  id: number;
+  name: string;
+  institution: string | null;
+  account_type: AccountType;
+  mask: string | null;
+}
+
+function matchExistingAccount(
+  existingAccounts: ExistingAccountRow[],
+  overrideAccount: ExistingAccountRow | undefined,
+  name: string,
+  accountType: AccountType,
+  institution: string | null,
+  mask: string | null,
+): ExistingAccountRow | undefined {
+  if (overrideAccount) return overrideAccount;
+  const byName = existingAccounts.find((a) => a.name.toLowerCase() === name.toLowerCase());
+  if (byName) return byName;
+  if (mask) {
+    const byMaskAndType = existingAccounts.find(
+      (a) =>
+        a.mask === mask &&
+        (a.account_type === accountType ||
+          (institution && a.institution?.toLowerCase() === institution.toLowerCase())),
+    );
+    if (byMaskAndType) return byMaskAndType;
+  }
+  return undefined;
+}
+
+function loadExistingTransactionsForDedup(db: DbInstance): ExistingTxForDedup[] {
+  const rows = db
+    .prepare(
+      `SELECT
+         id,
+         account_id AS accountId,
+         date,
+         amount_cents AS amountCents,
+         payee,
+         original_payee AS originalPayee,
+         import_source AS importSource,
+         dedup_hash AS dedupHash
+       FROM transactions`,
+    )
+    .all() as ExistingTxForDedup[];
+
+  const hasAliasesTable = db
+    .prepare(
+      `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transaction_dedup_aliases'`,
+    )
+    .get();
+  if (!hasAliasesTable) {
+    return rows;
+  }
+
+  const byId = new Map<number, ExistingTxForDedup>(rows.map((r) => [r.id, r]));
+  const aliases = db
+    .prepare(`SELECT dedup_hash, transaction_id, import_source FROM transaction_dedup_aliases`)
+    .all() as Array<{ dedup_hash: string; transaction_id: number; import_source: string }>;
+
+  for (const a of aliases) {
+    const tx = byId.get(a.transaction_id);
+    if (!tx) continue;
+    if (!tx.aliasHashes) tx.aliasHashes = [];
+    tx.aliasHashes.push(a.dedup_hash);
+    if (!tx.claimedSources) tx.claimedSources = new Set<string>();
+    tx.claimedSources.add(a.import_source);
+  }
+
+  return rows;
+}
+
+function prepareIncomingForDedup(
+  transactions: ParsedTransaction[],
+  importerId: string,
+  existingAccounts: ExistingAccountRow[],
+  overrideAccount: ExistingAccountRow | undefined,
+): Array<{
+  tx: ParsedTransaction;
+  matchedAccount: ExistingAccountRow | undefined;
+  effectiveHash: string;
+  dedupInput: IncomingTxForDedup;
+}> {
+  const overrideOccMap = new Map<string, number>();
+
+  return transactions.map((tx, index) => {
+    const matchedAccount = matchExistingAccount(
+      existingAccounts,
+      overrideAccount,
+      tx.accountName,
+      tx.inferredAccountType,
+      tx.inferredInstitution,
+      tx.inferredMask,
+    );
+
+    let effectiveHash = tx.dedupHash;
+    if (overrideAccount) {
+      const baseKey = `${overrideAccount.id}|${tx.date}|${tx.amountCents}|${tx.originalPayee.toLowerCase()}`;
+      const occ = overrideOccMap.get(baseKey) ?? 0;
+      overrideOccMap.set(baseKey, occ + 1);
+      effectiveHash = computeDedupHash(
+        importerId,
+        `acct-${overrideAccount.id}`,
+        tx.date,
+        tx.amountCents,
+        tx.originalPayee,
+        occ,
+      );
+    }
+
+    return {
+      tx,
+      matchedAccount,
+      effectiveHash,
+      dedupInput: {
+        index,
+        accountId: matchedAccount?.id ?? null,
+        date: tx.date,
+        settlementDate: tx.settlementDate ?? null,
+        amountCents: tx.amountCents,
+        originalPayee: tx.originalPayee,
+        effectiveHash,
+        importSource: importerId,
+      },
+    };
+  });
+}
 
 function resolveImporter(content: string, importerId?: string, filename?: string): TransactionImporter {
   if (importerId) {
@@ -87,13 +221,7 @@ export function previewImport(
   const importer = resolveImporter(params.content, params.importerId, params.filename);
   const existingAccounts = db
     .prepare(`SELECT id, name, institution, account_type, mask FROM accounts`)
-    .all() as Array<{
-    id: number;
-    name: string;
-    institution: string | null;
-    account_type: AccountType;
-    mask: string | null;
-  }>;
+    .all() as ExistingAccountRow[];
 
   const overrideAccount = params.accountId
     ? existingAccounts.find((a) => a.id === params.accountId)
@@ -107,34 +235,17 @@ export function previewImport(
     filename: params.filename,
   });
 
-  const existingHashes = new Set<string>(
-    (
-      db
-        .prepare(`SELECT dedup_hash FROM transactions WHERE dedup_hash IS NOT NULL`)
-        .all() as Array<{ dedup_hash: string }>
-    ).map((r) => r.dedup_hash),
+  const existingTransactions = loadExistingTransactionsForDedup(db);
+  const prepared = prepareIncomingForDedup(
+    parsed.transactions,
+    importer.id,
+    existingAccounts,
+    overrideAccount,
   );
-
-  const matchExistingAccount = (
-    name: string,
-    accountType: AccountType,
-    institution: string | null,
-    mask: string | null,
-  ) => {
-    if (overrideAccount) return overrideAccount;
-    const byName = existingAccounts.find((a) => a.name.toLowerCase() === name.toLowerCase());
-    if (byName) return byName;
-    if (mask) {
-      const byMaskAndType = existingAccounts.find(
-        (a) =>
-          a.mask === mask &&
-          (a.account_type === accountType ||
-            (institution && a.institution?.toLowerCase() === institution.toLowerCase())),
-      );
-      if (byMaskAndType) return byMaskAndType;
-    }
-    return undefined;
-  };
+  const duplicateMatches = findDuplicateMatches(
+    prepared.map((p) => p.dedupInput),
+    existingTransactions,
+  );
 
   const accountsDetectedSet = new Set<string>();
   const newAccountsSet = new Set<string>();
@@ -143,37 +254,14 @@ export function previewImport(
   let minDate: string | null = null;
   let maxDate: string | null = null;
 
-  const overrideOccMap = new Map<string, number>();
-
-  const previewRows = parsed.transactions.map((tx) => {
-    const matched = matchExistingAccount(
-      tx.accountName,
-      tx.inferredAccountType,
-      tx.inferredInstitution,
-      tx.inferredMask,
-    );
-    const resolvedName = matched?.name ?? tx.accountName;
+  const previewRows = prepared.map(({ tx, matchedAccount }, index) => {
+    const resolvedName = matchedAccount?.name ?? tx.accountName;
     accountsDetectedSet.add(resolvedName);
-    if (!matched) newAccountsSet.add(resolvedName);
+    if (!matchedAccount) newAccountsSet.add(resolvedName);
     if (!minDate || tx.date < minDate) minDate = tx.date;
     if (!maxDate || tx.date > maxDate) maxDate = tx.date;
 
-    let effectiveHash = tx.dedupHash;
-    if (overrideAccount) {
-      const baseKey = `${overrideAccount.id}|${tx.date}|${tx.amountCents}|${tx.originalPayee.toLowerCase()}`;
-      const occ = overrideOccMap.get(baseKey) ?? 0;
-      overrideOccMap.set(baseKey, occ + 1);
-      effectiveHash = computeDedupHash(
-        importer.id,
-        `acct-${overrideAccount.id}`,
-        tx.date,
-        tx.amountCents,
-        tx.originalPayee,
-        occ,
-      );
-    }
-
-    const isDuplicate = existingHashes.has(effectiveHash);
+    const isDuplicate = duplicateMatches.has(index);
     if (isDuplicate) {
       rowsDuplicate++;
     } else {
@@ -223,13 +311,7 @@ export function commitImport(
   const importer = resolveImporter(params.content, params.importerId, params.filename);
   const existingAccounts = db
     .prepare(`SELECT id, name, institution, account_type, mask FROM accounts`)
-    .all() as Array<{
-    id: number;
-    name: string;
-    institution: string | null;
-    account_type: AccountType;
-    mask: string | null;
-  }>;
+    .all() as ExistingAccountRow[];
 
   const overrideAccount = params.accountId
     ? existingAccounts.find((a) => a.id === params.accountId)
@@ -246,6 +328,28 @@ export function commitImport(
     knownAccountNames: existingAccounts.map((a) => a.name),
     filename: params.filename,
   });
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS transaction_dedup_aliases (
+      dedup_hash TEXT PRIMARY KEY,
+      transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+      import_source TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_tx_dedup_aliases_tx ON transaction_dedup_aliases(transaction_id);
+  `);
+
+  const existingTransactions = loadExistingTransactionsForDedup(db);
+  const prepared = prepareIncomingForDedup(
+    parsed.transactions,
+    importer.id,
+    existingAccounts,
+    overrideAccount,
+  );
+  const duplicateMatches = findDuplicateMatches(
+    prepared.map((p) => p.dedupInput),
+    existingTransactions,
+  );
 
   const rules = params.applyRules === false ? [] : getEnabledRules(db);
 
@@ -266,7 +370,10 @@ export function commitImport(
   const updateBatch = db.prepare(`
     UPDATE import_batches SET rows_imported = ?, rows_skipped = ? WHERE id = ?
   `);
-  const checkHash = db.prepare(`SELECT id FROM transactions WHERE dedup_hash = ?`);
+  const insertDedupAlias = db.prepare(`
+    INSERT OR IGNORE INTO transaction_dedup_aliases (dedup_hash, transaction_id, import_source)
+    VALUES (?, ?, ?)
+  `);
   const insertTx = db.prepare(`
     INSERT INTO transactions (
       account_id, date, payee, original_payee, category_id, amount_cents,
@@ -284,51 +391,22 @@ export function commitImport(
 
   let batchId = 0;
 
-  const overrideOccMap = new Map<string, number>();
-
   const runTransaction = db.transaction(() => {
     const batchRes = insertBatch.run(importer.id, params.filename, parsed.transactions.length);
     batchId = Number(batchRes.lastInsertRowid);
 
-    for (const tx of parsed.transactions) {
-      let effectiveHash = tx.dedupHash;
-      if (overrideAccount) {
-        const baseKey = `${overrideAccount.id}|${tx.date}|${tx.amountCents}|${tx.originalPayee.toLowerCase()}`;
-        const occ = overrideOccMap.get(baseKey) ?? 0;
-        overrideOccMap.set(baseKey, occ + 1);
-        effectiveHash = computeDedupHash(
-          importer.id,
-          `acct-${overrideAccount.id}`,
-          tx.date,
-          tx.amountCents,
-          tx.originalPayee,
-          occ,
-        );
-      }
-
-      const existing = checkHash.get(effectiveHash);
-      if (existing) {
+    for (let index = 0; index < prepared.length; index++) {
+      const { tx, matchedAccount, effectiveHash } = prepared[index];
+      const matchedTxId = duplicateMatches.get(index);
+      if (matchedTxId !== undefined) {
+        insertDedupAlias.run(effectiveHash, matchedTxId, importer.id);
         rowsSkipped++;
         continue;
       }
 
       const acctKey = tx.accountName.toLowerCase();
-      let accountId = overrideAccount?.id ?? accountIdByLower.get(acctKey);
-      let resolvedAccountName = overrideAccount?.name ?? tx.accountName;
-      if (!accountId && tx.inferredMask) {
-        const matched = existingAccounts.find(
-          (a) =>
-            a.mask === tx.inferredMask &&
-            (a.account_type === tx.inferredAccountType ||
-              (tx.inferredInstitution &&
-                a.institution?.toLowerCase() === tx.inferredInstitution.toLowerCase())),
-        );
-        if (matched) {
-          accountId = matched.id;
-          resolvedAccountName = matched.name;
-          accountIdByLower.set(acctKey, accountId);
-        }
-      }
+      let accountId = matchedAccount?.id ?? overrideAccount?.id ?? accountIdByLower.get(acctKey);
+      const resolvedAccountName = matchedAccount?.name ?? overrideAccount?.name ?? tx.accountName;
       if (!accountId) {
         const res = insertAccount.run({
           name: tx.accountName,
