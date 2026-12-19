@@ -535,6 +535,16 @@ function BankingImportSection({
   );
 }
 
+function arrayBufferToBase64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () => void }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [importers, setImporters] = useState<ImporterInfo[]>([]);
@@ -544,6 +554,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
 
   const [filename, setFilename] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string | null>(null);
+  const [fileEncoding, setFileEncoding] = useState<'utf8' | 'base64'>('utf8');
   const [pasteMode, setPasteMode] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [preview, setPreview] = useState<HoldingsImportPreview | null>(null);
@@ -570,6 +581,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
     content: string,
     importerId?: string,
     dateOverride?: string,
+    encoding: 'utf8' | 'base64' = 'utf8',
   ) => {
     setLoading(true);
     setError(null);
@@ -578,24 +590,28 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
       const res = await api.previewHoldingsImport({
         filename: name,
         content,
+        encoding,
         importerId: importerId || undefined,
         asOfDate: dateOverride || undefined,
       });
       setPreview(res.preview);
     } catch (err) {
       setPreview(null);
-      setError(err instanceof Error ? err.message : 'Failed to parse holdings CSV');
+      setError(err instanceof Error ? err.message : 'Failed to parse holdings file');
     } finally {
       setLoading(false);
     }
   };
 
   const handleFile = async (file: File) => {
-    const text = await file.text();
+    const isXlsx = file.name.toLowerCase().endsWith('.xlsx');
+    const encoding: 'utf8' | 'base64' = isXlsx ? 'base64' : 'utf8';
+    const content = isXlsx ? arrayBufferToBase64(await file.arrayBuffer()) : await file.text();
     setFilename(file.name);
-    setFileContent(text);
+    setFileContent(content);
+    setFileEncoding(encoding);
     setPasteMode(false);
-    await runPreview(file.name, text, selectedImporter, asOfDate);
+    await runPreview(file.name, content, selectedImporter, asOfDate, encoding);
   };
 
   const handlePreviewPaste = async () => {
@@ -603,7 +619,8 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
     const name = 'pasted-holdings.csv';
     setFilename(name);
     setFileContent(pasteText);
-    await runPreview(name, pasteText, selectedImporter, asOfDate);
+    setFileEncoding('utf8');
+    await runPreview(name, pasteText, selectedImporter, asOfDate, 'utf8');
   };
 
   const handleCommit = async () => {
@@ -614,6 +631,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
       const res = await api.commitHoldingsImport({
         filename,
         content: fileContent,
+        encoding: fileEncoding,
         importerId: selectedImporter || undefined,
         asOfDate: asOfDate || undefined,
       });
@@ -621,6 +639,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
       setPreview(null);
       setFilename(null);
       setFileContent(null);
+      setFileEncoding('utf8');
       setPasteText('');
       await loadMetadata();
       onImportCommitted();
@@ -688,7 +707,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
                 const next = e.target.value;
                 setSelectedImporter(next);
                 if (filename && fileContent) {
-                  runPreview(filename, fileContent, next, asOfDate);
+                  runPreview(filename, fileContent, next, asOfDate, fileEncoding);
                 }
               }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-medium text-slate-900"
@@ -713,7 +732,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
                 const next = e.target.value;
                 setAsOfDate(next);
                 if (filename && fileContent) {
-                  runPreview(filename, fileContent, selectedImporter, next);
+                  runPreview(filename, fileContent, selectedImporter, next, fileEncoding);
                 }
               }}
               className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900"
@@ -725,7 +744,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
         <div className="flex items-center justify-between">
           <p className="text-xs text-slate-500">
             Supports Schwab Positions, U.S. Bancorp Advisors, Fidelity 401(k), and ESPP/RSU Stock
-            Plan CSVs.
+            Plan CSV or Excel (.xlsx) exports.
           </p>
           <button
             type="button"
@@ -780,7 +799,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
             <input
               ref={fileInputRef}
               type="file"
-              accept=".csv,text/csv"
+              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -792,7 +811,7 @@ function HoldingsImportSection({ onImportCommitted }: { onImportCommitted: () =>
               <Upload className="h-6 w-6" />
             </div>
             <p className="mt-3 text-sm font-semibold text-slate-900">
-              {filename ? filename : 'Drop a brokerage holdings CSV here, or tap to browse'}
+              {filename ? filename : 'Drop a brokerage holdings CSV or .xlsx file here, or tap to browse'}
             </p>
             <p className="mt-1 text-xs text-slate-500">
               Re-importing on the same date updates that day&apos;s snapshot cleanly.

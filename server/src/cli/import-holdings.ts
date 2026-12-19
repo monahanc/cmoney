@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { formatCents } from '../../../shared/format.js';
 import { getDb, getDefaultDbPath } from '../db/database.js';
+import { isXlsxBuffer } from '../importers/xlsx.js';
 import { commitHoldingsImport } from '../services/investments-service.js';
 
 function main() {
   const files = process.argv.slice(2);
   if (files.length === 0) {
-    console.error('Usage: pnpm import:holdings <holdings1.csv> [holdings2.csv ...]');
+    console.error('Usage: pnpm import:holdings <holdings1.csv|xlsx> [holdings2.csv|xlsx ...]');
     process.exit(1);
   }
 
@@ -20,9 +21,11 @@ function main() {
       console.error(`File not found: ${resolved}`);
       process.exit(1);
     }
-    const content = fs.readFileSync(resolved, 'utf8');
+    const raw = fs.readFileSync(resolved);
+    const isBinaryXlsx = isXlsxBuffer(raw) || resolved.toLowerCase().endsWith('.xlsx');
     const res = commitHoldingsImport(db, {
-      content,
+      content: isBinaryXlsx ? raw.toString('base64') : raw.toString('utf8'),
+      encoding: isBinaryXlsx ? 'base64' : 'utf8',
       filename: path.basename(resolved),
     });
 

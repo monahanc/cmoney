@@ -17,10 +17,10 @@ import {
 export const stockPlanImporter: HoldingsImporter = {
   info: {
     id: 'stock_plan_csv',
-    label: 'Stock Plan CSV (ESPP & RSU)',
+    label: 'Stock Plan CSV / Excel (ESPP & RSU)',
     description:
-      'Equity compensation export containing ESPP Purchase lots and/or RSU Grant tables (Record Type, Symbol, Sellable Qty., Est. Market Value).',
-    fileExtensions: ['.csv'],
+      'Equity compensation export (.csv or .xlsx) containing ESPP Purchase lots and/or RSU Grant tables (Record Type, Symbol, Sellable Qty., Est. Market Value).',
+    fileExtensions: ['.csv', '.xlsx'],
   },
 
   detect(content: string, filename = ''): boolean {

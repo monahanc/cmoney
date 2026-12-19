@@ -433,6 +433,7 @@ export const api = {
     filename: string;
     importerId?: string;
     asOfDate?: string;
+    encoding?: 'utf8' | 'base64';
   }) {
     return request<{ preview: HoldingsImportPreview }>('/api/investments/import/preview', {
       method: 'POST',
@@ -445,6 +446,7 @@ export const api = {
     filename: string;
     importerId?: string;
     asOfDate?: string;
+    encoding?: 'utf8' | 'base64';
   }) {
     return request<{ result: HoldingsImportResult }>('/api/investments/import/commit', {
       method: 'POST',

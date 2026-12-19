@@ -19,6 +19,7 @@ const holdingsImportSchema = z.object({
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
     .optional(),
+  encoding: z.enum(['utf8', 'base64']).optional(),
 });
 
 export const investmentsRouter = new Hono();
@@ -69,11 +70,12 @@ investmentsRouter.post('/import/preview', async (c) => {
       filename: parsed.data.filename,
       importerId: parsed.data.importerId || undefined,
       asOfDate: parsed.data.asOfDate,
+      encoding: parsed.data.encoding,
     });
     return c.json({ preview });
   } catch (err) {
     return c.json(
-      { error: err instanceof Error ? err.message : 'Failed to parse holdings CSV' },
+      { error: err instanceof Error ? err.message : 'Failed to parse holdings file' },
       400,
     );
   }
@@ -91,11 +93,12 @@ investmentsRouter.post('/import/commit', async (c) => {
       filename: parsed.data.filename,
       importerId: parsed.data.importerId || undefined,
       asOfDate: parsed.data.asOfDate,
+      encoding: parsed.data.encoding,
     });
     return c.json({ result }, 201);
   } catch (err) {
     return c.json(
-      { error: err instanceof Error ? err.message : 'Failed to import holdings CSV' },
+      { error: err instanceof Error ? err.message : 'Failed to import holdings file' },
       400,
     );
   }

@@ -21,6 +21,22 @@ import {
   getHoldingsImporter,
 } from '../importers/holdings/registry.js';
 import { inferAssetClass, type HoldingsImporter, type ParsedAccountSnapshot } from '../importers/holdings/types.js';
+import { isXlsxBuffer, xlsxToCsv } from '../importers/xlsx.js';
+
+function normalizeHoldingsContent(
+  content: string,
+  filename: string,
+  encoding?: 'utf8' | 'base64',
+): string {
+  if (encoding === 'base64') {
+    const buf = Buffer.from(content, 'base64');
+    if (isXlsxBuffer(buf) || filename.toLowerCase().endsWith('.xlsx')) {
+      return xlsxToCsv(buf);
+    }
+    return buf.toString('utf8');
+  }
+  return content;
+}
 
 const ASSET_CLASS_META: Record<AssetClass, { label: string; color: string }> = {
   equity: { label: 'Individual Equities', color: '#2563eb' },
@@ -88,10 +104,17 @@ function summarizeSnapshotTotals(account: ParsedAccountSnapshot) {
 
 export function previewHoldingsImport(
   db: DbInstance,
-  input: { content: string; filename: string; importerId?: string; asOfDate?: string },
+  input: {
+    content: string;
+    filename: string;
+    importerId?: string;
+    asOfDate?: string;
+    encoding?: 'utf8' | 'base64';
+  },
 ): HoldingsImportPreview {
-  const importer = resolveHoldingsImporter(input.content, input.importerId, input.filename);
-  const parsed = importer.parse(input.content, input.filename);
+  const normalizedContent = normalizeHoldingsContent(input.content, input.filename, input.encoding);
+  const importer = resolveHoldingsImporter(normalizedContent, input.importerId, input.filename);
+  const parsed = importer.parse(normalizedContent, input.filename);
 
   const findAccount = db.prepare('SELECT id FROM accounts WHERE name = ?');
   const findSnapshot = db.prepare(
@@ -147,10 +170,17 @@ export function previewHoldingsImport(
 
 export function commitHoldingsImport(
   db: DbInstance,
-  input: { content: string; filename: string; importerId?: string; asOfDate?: string },
+  input: {
+    content: string;
+    filename: string;
+    importerId?: string;
+    asOfDate?: string;
+    encoding?: 'utf8' | 'base64';
+  },
 ): HoldingsImportResult {
-  const importer = resolveHoldingsImporter(input.content, input.importerId, input.filename);
-  const parsed = importer.parse(input.content, input.filename);
+  const normalizedContent = normalizeHoldingsContent(input.content, input.filename, input.encoding);
+  const importer = resolveHoldingsImporter(normalizedContent, input.importerId, input.filename);
+  const parsed = importer.parse(normalizedContent, input.filename);
 
   const findAccount = db.prepare('SELECT id FROM accounts WHERE name = ?');
   const insertAccount = db.prepare(`
