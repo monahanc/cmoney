@@ -355,6 +355,8 @@ export interface ConsolidatedPositionDto {
   assetClass: AssetClass;
   quantity: number;
   unitPrice: number | null;
+  priceSource?: 'snapshot' | 'live';
+  priceUpdatedAt?: string | null;
   marketValueCents: number;
   costBasisCents: number | null;
   gainLossCents: number | null;
@@ -433,6 +435,8 @@ export interface InvestmentsOverviewDto {
     accountsCount: number;
     uniqueSymbolsCount: number;
     latestAsOfDate: string | null;
+    quotesUpdatedAt: string | null;
+    quotedSymbolCount: number;
   };
   accounts: InvestmentAccountSummaryDto[];
   allocation: AssetAllocationItem[];
@@ -587,4 +591,42 @@ export interface AiCategorizePreviewDto {
 export interface AiCategorizeApplyResultDto {
   updatedCount: number;
   remainingUncategorizedCount: number;
+}
+
+export interface QuotePreviewItemDto {
+  symbol: string;
+  description: string;
+  yahooName: string | null;
+  assetClass: AssetClass;
+  totalQuantity: number;
+  previousPrice: number | null;
+  newPrice: number;
+  dayChange: number | null;
+  previousClose: number | null;
+  deltaPercent: number | null;
+  valueImpactCents: number | null;
+  marketTime: string | null;
+  flagged: boolean;
+  flagReason: string | null;
+}
+
+export interface QuoteRefreshPreviewDto {
+  fetchedAt: string;
+  items: QuotePreviewItemDto[];
+  skippedSymbols: Array<{ symbol: string; reason: string }>;
+  warnings: string[];
+}
+
+export interface QuoteApplyItemDto {
+  symbol: string;
+  price: number;
+  dayChange?: number | null;
+  previousClose?: number | null;
+  marketTime?: string | null;
+  shortName?: string | null;
+}
+
+export interface QuoteApplyResultDto {
+  appliedCount: number;
+  updatedAt: string;
 }

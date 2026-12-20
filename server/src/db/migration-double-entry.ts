@@ -158,6 +158,17 @@ export function createDoubleEntryTables(db: Database.Database): void {
       unvested_qty REAL
     );
 
+    CREATE TABLE IF NOT EXISTS symbol_quotes (
+      symbol TEXT PRIMARY KEY,
+      price REAL NOT NULL,
+      day_change REAL,
+      previous_close REAL,
+      market_time TEXT,
+      short_name TEXT,
+      source TEXT NOT NULL DEFAULT 'yahoo_finance',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_ledger_accounts_parent ON ledger_accounts(parent_id);
     CREATE INDEX IF NOT EXISTS idx_ledger_accounts_class ON ledger_accounts(account_class, subtype);
     CREATE INDEX IF NOT EXISTS idx_journal_entries_date ON journal_entries(date DESC, id DESC);
@@ -879,7 +890,18 @@ export function migrateLegacyToDoubleEntry(db: Database.Database): void {
       DROP TABLE IF EXISTS categories;
       DROP TABLE IF EXISTS accounts;
 
-      CREATE INDEX IF NOT EXISTS idx_ledger_accounts_parent ON ledger_accounts(parent_id);
+      CREATE TABLE IF NOT EXISTS symbol_quotes (
+      symbol TEXT PRIMARY KEY,
+      price REAL NOT NULL,
+      day_change REAL,
+      previous_close REAL,
+      market_time TEXT,
+      short_name TEXT,
+      source TEXT NOT NULL DEFAULT 'yahoo_finance',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_ledger_accounts_parent ON ledger_accounts(parent_id);
       CREATE INDEX IF NOT EXISTS idx_ledger_accounts_class ON ledger_accounts(account_class, subtype);
       CREATE INDEX IF NOT EXISTS idx_journal_entries_date ON journal_entries(date DESC, id DESC);
       CREATE INDEX IF NOT EXISTS idx_journal_entries_reviewed ON journal_entries(is_reviewed);

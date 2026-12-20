@@ -10,6 +10,7 @@ import {
   listInvestmentSnapshots,
   previewHoldingsImport,
 } from '../services/investments-service.js';
+import { applyQuotes, previewQuoteRefresh } from '../services/quotes-service.js';
 
 const holdingsImportSchema = z.object({
   content: z.string().min(1),
@@ -56,6 +57,42 @@ investmentsRouter.delete('/snapshots/:id', (c) => {
     return c.json({ error: 'Snapshot not found' }, 404);
   }
   return c.json({ deleted: true });
+});
+
+investmentsRouter.post('/quotes/preview', async (c) => {
+  const db = getDb();
+  try {
+    const preview = await previewQuoteRefresh(db);
+    return c.json({ preview });
+  } catch (err) {
+    return c.json(
+      { error: err instanceof Error ? err.message : 'Failed to fetch live quotes' },
+      502,
+    );
+  }
+});
+
+const applyQuotesSchema = z.object({
+  quotes: z.array(
+    z.object({
+      symbol: z.string().trim().min(1).max(32),
+      price: z.number().positive(),
+      dayChange: z.number().nullable().optional(),
+      previousClose: z.number().nullable().optional(),
+      marketTime: z.string().nullable().optional(),
+      shortName: z.string().nullable().optional(),
+    }),
+  ),
+});
+
+investmentsRouter.post('/quotes/apply', async (c) => {
+  const parsed = applyQuotesSchema.safeParse(await c.req.json());
+  if (!parsed.success) {
+    return c.json({ error: parsed.error.flatten() }, 400);
+  }
+  const db = getDb();
+  const result = applyQuotes(db, parsed.data.quotes);
+  return c.json({ result });
 });
 
 investmentsRouter.post('/import/preview', async (c) => {

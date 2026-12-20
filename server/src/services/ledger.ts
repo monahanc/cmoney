@@ -41,7 +41,27 @@ export function listLedgerAccounts(db: DbInstance): LedgerAccountDto[] {
     .prepare(
       `
       WITH latest_inv AS (
-        SELECT snap.account_id, snap.total_value_cents, snap.as_of_date
+        SELECT
+          snap.account_id,
+          COALESCE(
+            (
+              SELECT SUM(
+                CASE
+                  WHEN q.symbol IS NOT NULL
+                    AND h.asset_class != 'cash'
+                    AND h.quantity > 0
+                    AND substr(COALESCE(q.market_time, q.updated_at), 1, 10) >= snap.as_of_date
+                  THEN CAST(ROUND(h.quantity * q.price * 100) AS INTEGER)
+                  ELSE h.market_value_cents
+                END
+              )
+              FROM investment_holdings h
+              LEFT JOIN symbol_quotes q ON UPPER(q.symbol) = UPPER(h.symbol)
+              WHERE h.snapshot_id = snap.id
+            ),
+            snap.total_value_cents
+          ) AS total_value_cents,
+          snap.as_of_date
         FROM investment_snapshots snap
         INNER JOIN (
           SELECT account_id, MAX(as_of_date) AS max_date

@@ -16,6 +16,9 @@ import type {
   LedgerAccountDto,
   LedgerAccountSubtype,
   OverviewData,
+  QuoteApplyItemDto,
+  QuoteApplyResultDto,
+  QuoteRefreshPreviewDto,
   RuleDto,
   RuleMatchField,
   RuleMatchType,
@@ -410,6 +413,19 @@ export const api = {
   deleteInvestmentSnapshot(id: number) {
     return request<{ deleted: boolean }>(`/api/investments/snapshots/${id}`, {
       method: 'DELETE',
+    });
+  },
+
+  previewQuoteRefresh() {
+    return request<{ preview: QuoteRefreshPreviewDto }>('/api/investments/quotes/preview', {
+      method: 'POST',
+    });
+  },
+
+  applyQuotes(quotes: QuoteApplyItemDto[]) {
+    return request<{ result: QuoteApplyResultDto }>('/api/investments/quotes/apply', {
+      method: 'POST',
+      body: JSON.stringify({ quotes }),
     });
   },
 

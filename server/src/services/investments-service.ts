@@ -602,6 +602,73 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
     );
   }
 
+  // Apply cached live quotes (when quote date >= holding snapshot asOfDate)
+  const liveQuotes = new Map<
+    string,
+    { price: number; dayChange: number | null; marketTime: string | null; updatedAt: string }
+  >();
+  let quotesUpdatedAt: string | null = null;
+  const hasQuotesTable = Boolean(
+    db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'symbol_quotes'`).get(),
+  );
+  if (hasQuotesTable) {
+    const qRows = db
+      .prepare(`SELECT symbol, price, day_change, market_time, updated_at FROM symbol_quotes`)
+      .all() as Array<{
+      symbol: string;
+      price: number;
+      day_change: number | null;
+      market_time: string | null;
+      updated_at: string;
+    }>;
+    for (const qr of qRows) {
+      liveQuotes.set(qr.symbol.toUpperCase(), {
+        price: qr.price,
+        dayChange: qr.day_change,
+        marketTime: qr.market_time,
+        updatedAt: qr.updated_at,
+      });
+      if (!quotesUpdatedAt || qr.updated_at > quotesUpdatedAt) {
+        quotesUpdatedAt = qr.updated_at;
+      }
+    }
+  }
+
+  const liveQuotedSymbols = new Set<string>();
+  if (liveQuotes.size > 0) {
+    for (const h of holdings) {
+      if (h.assetClass === 'cash' || h.quantity <= 0) continue;
+      const q = liveQuotes.get(h.symbol.toUpperCase());
+      if (!q) continue;
+      const quoteDate = (q.marketTime ?? q.updatedAt).slice(0, 10);
+      if (quoteDate < h.asOfDate) continue;
+
+      h.unitPrice = q.price;
+      h.marketValueCents = Math.round(h.quantity * q.price * 100);
+      if (h.costBasisCents !== null) {
+        h.gainLossCents = h.marketValueCents - h.costBasisCents;
+      }
+      if (q.dayChange !== null) {
+        h.dayChangeCents = Math.round(h.quantity * q.dayChange * 100);
+      }
+      liveQuotedSymbols.add(h.symbol.toUpperCase());
+    }
+
+    // Recompute per-account totals from updated holdings
+    for (const acc of accounts) {
+      const accHoldings = holdings.filter((h) => h.accountId === acc.accountId);
+      acc.totalValueCents = accHoldings.reduce((s, h) => s + h.marketValueCents, 0);
+      const hasGain = accHoldings.some((h) => h.gainLossCents !== null);
+      if (hasGain) {
+        acc.totalGainLossCents = accHoldings.reduce((s, h) => s + (h.gainLossCents ?? 0), 0);
+      }
+      const hasDay = accHoldings.some((h) => h.dayChangeCents !== null);
+      if (hasDay) {
+        acc.dayChangeCents = accHoldings.reduce((s, h) => s + (h.dayChangeCents ?? 0), 0);
+      }
+    }
+  }
+
   const rolledTotalValueCents = accounts.reduce((s, a) => s + a.totalValueCents, 0);
   for (const acc of accounts) {
     acc.weightPercent =
@@ -763,12 +830,17 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
         p.quantity > 0 ? Math.round((p.marketValueCents / 100 / p.quantity) * 10000) / 10000 : p.unitPrice;
       const costBasis = p.hasCostBasis ? p.costBasisCents : null;
       const gainLoss = p.hasGainLoss ? p.gainLossCents : null;
+      const liveQuote = liveQuotedSymbols.has(p.symbol.toUpperCase())
+        ? liveQuotes.get(p.symbol.toUpperCase())
+        : undefined;
       return {
         symbol: p.symbol,
         description: p.description,
         assetClass: p.assetClass,
         quantity: Math.round(p.quantity * 10000) / 10000,
         unitPrice,
+        priceSource: liveQuote ? ('live' as const) : ('snapshot' as const),
+        priceUpdatedAt: liveQuote ? (liveQuote.marketTime ?? liveQuote.updatedAt) : null,
         marketValueCents: p.marketValueCents,
         costBasisCents: costBasis,
         gainLossCents: gainLoss,
@@ -852,6 +924,8 @@ export function getInvestmentsOverview(db: DbInstance): InvestmentsOverviewDto {
       accountsCount: accounts.length,
       uniqueSymbolsCount: positions.length,
       latestAsOfDate,
+      quotesUpdatedAt,
+      quotedSymbolCount: liveQuotedSymbols.size,
     },
     accounts,
     allocation,

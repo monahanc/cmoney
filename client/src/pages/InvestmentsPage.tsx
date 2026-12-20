@@ -11,6 +11,7 @@ import {
   Layers,
   ListOrdered,
   PieChart as PieChartIcon,
+  RefreshCw,
   Search,
   TrendingUp,
   Upload,
@@ -36,11 +37,13 @@ import type {
   JournalEntryDto,
 } from '@shared/types';
 import { api } from '../lib/api';
+import { RefreshQuotesModal } from '../components/RefreshQuotesModal';
 
 interface InvestmentsPageProps {
   refreshKey: number;
   onGoToHoldingsImport: () => void;
   onViewInvestmentActivity: (accountId?: number | null) => void;
+  onDataChanged?: () => void;
 }
 
 type ViewTab = 'positions' | 'accounts' | 'equity' | 'activity' | 'tax';
@@ -75,10 +78,13 @@ export function InvestmentsPage({
   refreshKey,
   onGoToHoldingsImport,
   onViewInvestmentActivity,
+  onDataChanged,
 }: InvestmentsPageProps) {
   const [data, setData] = useState<InvestmentsOverviewDto | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [quotesModalOpen, setQuotesModalOpen] = useState(false);
+  const [localRefresh, setLocalRefresh] = useState(0);
 
   const [viewTab, setViewTab] = useState<ViewTab>('positions');
   const [search, setSearch] = useState('');
@@ -158,7 +164,7 @@ export function InvestmentsPage({
     return () => {
       cancelled = true;
     };
-  }, [refreshKey]);
+  }, [refreshKey, localRefresh]);
 
   const filteredPositions = useMemo(() => {
     if (!data) return [];
@@ -302,18 +308,52 @@ export function InvestmentsPage({
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">Investments</h1>
           <p className="text-sm text-slate-500">
             {totals.accountsCount} accounts · {totals.uniqueSymbolsCount} unique positions
-            {totals.latestAsOfDate ? ` · latest snapshot ${formatIsoDateShort(totals.latestAsOfDate)}` : ''}
+            {totals.latestAsOfDate ? ` · snapshot ${formatIsoDateShort(totals.latestAsOfDate)}` : ''}
+            {totals.quotesUpdatedAt ? (
+              <span className="ml-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-medium text-emerald-700 border border-emerald-200/80">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                Quotes updated{' '}
+                {new Intl.DateTimeFormat('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                }).format(new Date(totals.quotesUpdatedAt))}{' '}
+                ({totals.quotedSymbolCount} live)
+              </span>
+            ) : (
+              <span className="ml-1.5 text-xs text-slate-400">· snapshot prices</span>
+            )}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onGoToHoldingsImport}
-          className="flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white shadow-xs hover:bg-slate-800"
-        >
-          <Upload className="h-4 w-4" />
-          Import Holdings
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setQuotesModalOpen(true)}
+            className="flex min-h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-semibold text-slate-800 shadow-2xs hover:bg-slate-50"
+          >
+            <RefreshCw className="h-4 w-4 text-blue-600" />
+            Refresh Quotes
+          </button>
+          <button
+            type="button"
+            onClick={onGoToHoldingsImport}
+            className="flex min-h-11 items-center gap-2 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white shadow-xs hover:bg-slate-800"
+          >
+            <Upload className="h-4 w-4" />
+            Import Holdings
+          </button>
+        </div>
       </div>
+
+      <RefreshQuotesModal
+        open={quotesModalOpen}
+        onClose={() => setQuotesModalOpen(false)}
+        onApplied={() => {
+          setLocalRefresh((k) => k + 1);
+          onDataChanged?.();
+        }}
+      />
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
@@ -820,7 +860,16 @@ export function InvestmentsPage({
                         {formatQty(pos.quantity)}
                       </td>
                       <td className="tabular-nums px-3 py-3 text-right text-slate-600">
-                        {formatPrice(pos.unitPrice)}
+                        <div>{formatPrice(pos.unitPrice)}</div>
+                        {pos.priceSource === 'live' && pos.priceUpdatedAt && (
+                          <div className="text-[10px] font-medium text-emerald-600">
+                            live{' '}
+                            {new Intl.DateTimeFormat('en-US', {
+                              month: 'short',
+                              day: 'numeric',
+                            }).format(new Date(pos.priceUpdatedAt))}
+                          </div>
+                        )}
                       </td>
                       <td className="tabular-nums px-3 py-3 text-right font-semibold text-slate-900">
                         {formatCents(pos.marketValueCents)}

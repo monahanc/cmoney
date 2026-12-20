@@ -386,6 +386,7 @@ export function App() {
                 status: 'all',
               })
             }
+            onDataChanged={bumpRefresh}
           />
         )}
 
